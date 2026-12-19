@@ -2,6 +2,7 @@ import importlib.util
 import json
 import types
 import unittest
+from unittest import mock
 
 from pi_tracker import alarm, settings
 
@@ -38,6 +39,7 @@ class TelemetryTest(unittest.TestCase):
     def setUp(self):
         from pi_tracker import telemetry
         self.telemetry = telemetry.telemetry
+        self.post_bike_battery = telemetry.post_bike_battery
         self.saved = settings.current, alarm.current
         settings.current = settings.Settings(mqtt=settings.MqttSettings(client_id='bike1'))
         alarm.current = alarm.AlarmState()
@@ -58,6 +60,12 @@ class TelemetryTest(unittest.TestCase):
         with self.assertRaises(OSError):  # the GLib timer logs it and runs again
             self.telemetry(self.client, self.no_modem, FakePiJuice(OSError(121, 'Remote I/O error')))
         self.assertEqual(self.client.published[0], ('bike1/telemetry/alarm_state', 0))
+
+    def test_the_bike_battery_is_published_rounded(self):
+        ina228 = types.SimpleNamespace(read_data=lambda: {'voltage_v': 52.00048828125, 'current_a': -3.0001953125})
+        self.assertTrue(self.post_bike_battery(self.client, ina228))
+        self.assertEqual(self.client.published, [('bike1/telemetry/bike_battery', mock.ANY)])
+        self.assertEqual(json.loads(self.client.published[0][1]), {'voltage_v': 52.0005, 'current_a': -3.0002})
 
 
 if __name__ == '__main__':

@@ -86,7 +86,7 @@ aren't installed.
       alarm.py           alarm state, saved to alarm.json on every change
       actions.py         arm_alarm / disarm_alarm
       button.py          PiJuice SW1: a single press arms
-      telemetry.py       the telemetry callback and the stats it publishes
+      telemetry.py       the telemetry callbacks and the stats they publish
       sensor_loop.py     starts and reads the sensors; one that fails is tried again next round
       workers.py         the GLib timer wrapper, and running the worker threads until SIGINT/SIGTERM
       failure_log.py     logs a job that keeps failing without flooding the log
@@ -99,6 +99,7 @@ aren't installed.
       sensors/
         base.py          base class for the I2C sensor drivers
         i2c_bus.py       the shared I2C bus
+        ina228.py        power monitor on the bike battery (Matek I2C-INA-BM)
         lps22hb.py       pressure and temperature
         sgm58031.py      4-channel ADC
         tcs34725.py      colour and light

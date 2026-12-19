@@ -17,6 +17,13 @@ def post_modem(mqtt_client, modem):
     post_message(mqtt_client, 'modem/stats', publish_message)
     return True
 
+def post_bike_battery(mqtt_client, ina228):
+    """The bike battery's voltage, current, power, energy and charge from the INA228, on its own timer."""
+    reading = {name: round(value, 4) for name, value in ina228.read_data().items()}
+    log.debug("INA228 %s", reading)
+    post_message(mqtt_client, 'telemetry/bike_battery', json.dumps(reading))
+    return True
+
 def telemetry(mqtt_client, modem_watcher, pijuice):
     # The alarm state first: it matters most, and a failed PiJuice read below mustn't hold it back
     post_message(mqtt_client, 'telemetry/alarm_state', alarm.current.state)

@@ -12,10 +12,11 @@ from pi_tracker.net.modem import ModemWatcher
 from pi_tracker.net.mqtt import mqtt_ini, mqtt_stop, post_message
 from pi_tracker.sensor_loop import SensorLoop
 from pi_tracker.sensors.i2c_bus import I2CBusManager
+from pi_tracker.sensors.ina228 import INA228
 from pi_tracker.sensors.lps22hb import LPS22HB
 from pi_tracker.sensors.sgm58031 import SGM58031
 from pi_tracker.sensors.tcs34725 import TCS34725
-from pi_tracker.telemetry import telemetry
+from pi_tracker.telemetry import post_bike_battery, telemetry
 from pi_tracker.workers import StoppableRestartableGiThread, run_with_main_loop
 
 log = logging.getLogger('main')
@@ -27,6 +28,7 @@ LPS22HB_I2C_ADDRESS = 0x5C
 TCS34725_I2C_ADDRESS = 0x29
 SGM_I2C_ADDRESS = 0x48
 PI_JUICE_I2C_ADDRESS = 0x14
+INA228_I2C_ADDRESS = 0x45    # Matek I2C-INA-BM on the bike battery; 69 in Matek's docs
 
 def sensor_worker(mqtt_client, watchdog, stop_event):
     """The worker thread: the sensor loop, until stop_event is set. Everything else is set up by main()."""
@@ -82,15 +84,21 @@ def main():
         def sensors(stop_event):
             sensor_worker(mqtt_client, watchdog, stop_event)
 
-        # The PiJuice is open only around what uses it: its two timers, and the main
-        # loop that runs them. run_with_main_loop() blocks until the app stops.
-        with PiJuice(1, PI_JUICE_I2C_ADDRESS) as pijuice:
+        # The PiJuice and the INA228's bus are open only around what uses them: their
+        # timers, and the main loop that runs them. run_with_main_loop() blocks until
+        # the app stops. The INA228 has an SMBus of its own, so the sensor thread's
+        # can't switch the address under it.
+        with PiJuice(1, PI_JUICE_I2C_ADDRESS) as pijuice, I2CBusManager(smbus2, 1) as bike_battery_bus:
             # thread_post_modem = StoppableRestartableGiThread(target=post_modem, args=(mqtt_client, modem))
             # thread_post_battery = StoppableRestartableGiThread(target=post_battery, args=(mqtt_client, pijuice)).start(60)
 
             # A single press on SW1 arms the alarm.
             timers.append(StoppableRestartableGiThread(target=check_button, args=(pijuice, )).start(intervals.button_poll_s))
             timers.append(StoppableRestartableGiThread(target=telemetry, args=(mqtt_client, modem, pijuice)).start(intervals.telemetry_s))
+            # The bike battery: a read takes a few ms, so a timer on the main loop, not a worker.
+            # It's configured on its first read; until it answers, the timer logs and tries again.
+            bike_battery = INA228(bike_battery_bus, INA228_I2C_ADDRESS)
+            timers.append(StoppableRestartableGiThread(target=post_bike_battery, args=(mqtt_client, bike_battery)).start(intervals.bike_battery_s))
 
             # Run the GLib main loop, with the workers next to it. Ctrl+C and SIGTERM
             # (systemctl stop) stop them cleanly. If one fails, the others stop too and
@@ -99,7 +107,7 @@ def main():
             exit_code = run_with_main_loop(sensors)
     finally:
         # Also when something failed or got stuck: the timers stop and the status says offline.
-        # The loop has stopped by now, so no timer fires on the closed PiJuice in between.
+        # The loop has stopped by now, so no timer fires on the closed PiJuice or bus in between.
         for timer in timers:
             timer.stop()
 

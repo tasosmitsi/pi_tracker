@@ -19,6 +19,7 @@ mqtt:
 intervals:
   telemetry_s: 5               # whole seconds
   button_poll_s: 2             # whole seconds
+  bike_battery_s: 1            # whole seconds; the INA228 on the bike battery
   sensor_loop_s: 0.5
 
 log:
