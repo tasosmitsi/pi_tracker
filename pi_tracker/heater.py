@@ -9,7 +9,7 @@ relay never breaks the heater's current. main.py sets `current`; use
 import threading
 
 FET_PIN = 17    # BCM; P0 on the Sense HAT (B), header pin 11
-RELAY_PIN = 18  # BCM; P1, header pin 12. The relay is on while it's low
+RELAY_PIN = 18  # BCM; P1, header pin 12. The relay is on while it's high (its board's jumpers on H)
 
 current = None  # the SaddleHeater, or None while there's none
 
@@ -27,7 +27,7 @@ class SaddleHeater:
         """Claims both pins, both off."""
         # Imported here: mqtt.py imports this module, and its tests run without gpiozero
         from gpiozero import DigitalOutputDevice
-        relay = DigitalOutputDevice(RELAY_PIN, active_high=False, initial_value=False, pin_factory=pin_factory)
+        relay = DigitalOutputDevice(RELAY_PIN, initial_value=False, pin_factory=pin_factory)
         try:
             return cls(relay, DigitalOutputDevice(FET_PIN, initial_value=False, pin_factory=pin_factory))
         except Exception:

@@ -87,15 +87,15 @@ class PinsTest(unittest.TestCase):
         self.relay_pin = self.factory.pin(heater.RELAY_PIN)
         self.fet_pin = self.factory.pin(heater.FET_PIN)
 
-    def test_both_start_off_and_the_relay_is_on_while_its_pin_is_low(self):
+    def test_both_start_off_and_each_is_on_while_its_pin_is_high(self):
         saddle = heater.SaddleHeater.open(pin_factory=self.factory)
         self.assertEqual((self.relay_pin.function, self.fet_pin.function), ('output', 'output'))
-        self.assertEqual((self.relay_pin.state, self.fet_pin.state), (1, 0))
+        self.assertEqual((self.relay_pin.state, self.fet_pin.state), (0, 0))
         self.assertEqual(saddle.state(), {'relay': 0, 'fet': 0})
 
         saddle.switch_relay(True)
         saddle.switch_fet(True)
-        self.assertEqual((self.relay_pin.state, self.fet_pin.state), (0, 1))
+        self.assertEqual((self.relay_pin.state, self.fet_pin.state), (1, 1))
         self.assertEqual(saddle.state(), {'relay': 1, 'fet': 1})
         saddle.close()
 
@@ -105,7 +105,7 @@ class PinsTest(unittest.TestCase):
         saddle.switch_relay(True)
         saddle.switch_fet(True)
         saddle.close()
-        self.assertEqual((self.relay_pin.state, self.fet_pin.state), (1, 0))  # the last levels: off
+        self.assertEqual((self.relay_pin.state, self.fet_pin.state), (0, 0))  # the last levels: off
         self.assertEqual((self.relay_pin.function, self.fet_pin.function), ('input', 'input'))
         with self.assertRaises(GPIODeviceClosed):
             saddle.switch_fet(True)

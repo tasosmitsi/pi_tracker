@@ -41,7 +41,7 @@ Publish them to `<client_id>/command` (`pi0w/command`) with QoS 1, not retained:
 |---|---|
 | `arm_alarm` | arms the alarm; a press on the PiJuice's SW1 does too |
 | `disarm_alarm` | disarms it; only possible over MQTT |
-| `heater_relay_on`, `heater_relay_off` | the saddle heater's relay, on P1 of the Sense HAT (B). Off switches the FET off first |
+| `heater_relay_on`, `heater_relay_off` | the saddle heater's relay, on P1 of the Sense HAT (B), on while P1 is high (the relay board's jumpers on H). Off switches the FET off first |
 | `heater_fet_on`, `heater_fet_off` | the saddle heater's MOSFET, on P0, fully on or off |
 
 - The new state goes out at once and with every telemetry round, on
