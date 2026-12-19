@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the Pi's system files from this folder, only those that changed:
 # the tracker's unit, the WireGuard tunnel home and the timer that keeps it
-# up, and the SSH firewall. autosync runs it after every sync.
+# up, and the SSH firewall. Run it on the Pi; autosync can run it after a sync.
 #
 # With the overlay file system on, nothing installed would survive a reboot,
 # so it only reports what's out of date. With --try it installs into the

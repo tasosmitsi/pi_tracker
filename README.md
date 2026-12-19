@@ -182,8 +182,9 @@ those that changed, and installs `wireguard-tools` and `nftables` if they're mis
 | `wireguard/wg0.conf` (yours, not in git) | `/etc/wireguard/` | the tunnel home, enabled and started |
 | `wireguard/wg-home-check`, `.service`, `.timer` | `/usr/local/sbin/`, `/etc/systemd/system/` | the timer, enabled with the tunnel |
 
-- autosync runs it after every sync (`autosync.sh.example`). That needs sudo
-  without a password on the Pi; `sh deploy/deploy.sh` by hand asks sudo itself.
+- Run it on the Pi after a sync that changed `deploy/`; `sh deploy/deploy.sh`
+  asks sudo itself. autosync can run it after every sync: uncomment the `ssh`
+  line in `autosync.sh.example`. That needs sudo without a password on the Pi.
 - With the overlay file system on, it installs nothing, since it wouldn't
   survive a reboot, and lists what's out of date instead. To install for good:
   overlay off, reboot, sync, overlay back on.
@@ -214,7 +215,7 @@ aren't installed.
     requirements.txt     pip packages for the venv
     logs/                pi_tracker.log and its rotated copies (not in git)
     deploy/
-      deploy.sh          installs the Pi's system files below; autosync runs it
+      deploy.sh          installs the Pi's system files below
       pi-tracker/        the systemd service
       ssh-firewall/      SSH only through the tunnel or Wi-Fi
       wireguard/         the tunnel home: wg0.conf.example, and the timer that keeps it up
