@@ -114,21 +114,34 @@ class SensorLoopTest(unittest.TestCase):
         self.assertIn('Traceback', logs.output[0])
         self.assertIn('10 times in a row', logs.output[1])
 
-    def test_the_thermistor_is_published_once_per_interval(self):
+    def test_every_channel_is_published_once_per_interval(self):
         sensor_loop = self.sensor_loop()
         sensor_loop.read_all()
         sensor_loop.read_all()
-        volts = ADC[thermistor.CHANNEL] / 1000
-        ohms = thermistor.resistance(volts)
-        self.assertEqual(self.published, [('telemetry/thermistor', {
-            'temperature_c': round(thermistor.temperature_c(ohms), 2),
-            'voltage_v': round(volts, 4),
-            'resistance_ohm': round(ohms)})])
+        expected = []
+        for channel in ('AIN0', 'AIN1', 'AIN2', 'AIN3'):
+            volts = ADC[channel] / 1000
+            ohms = thermistor.resistance(volts)
+            expected.append((f'telemetry/thermistor/{channel}', {
+                'temperature_c': round(thermistor.temperature_c(ohms), 2),
+                'voltage_v': round(volts, 4),
+                'resistance_ohm': round(ohms)}))
+        self.assertEqual(self.published, expected)
 
-    def test_an_open_thermistor_is_not_published(self):
-        self.adc = FakeSensor(dict(ADC, **{thermistor.CHANNEL: 3280.0}))  # just under the 3V3 rail
-        self.sensor_loop().read_all()
-        self.assertEqual(self.published, [])
+    def test_every_channel_is_logged(self):
+        with self.assertLogs('pi_tracker.sensor_loop', 'DEBUG') as logs:
+            self.sensor_loop().read_all()
+        thermistor_lines = [line for line in logs.output if 'Thermistor' in line]
+        self.assertEqual(len(thermistor_lines), 4)
+        self.assertIn('Thermistor 26.89 °C (AIN3 1574.6 mV, 9201 ohm)', thermistor_lines[3])
+
+    def test_an_open_thermistor_is_not_published_and_the_others_are(self):
+        self.adc = FakeSensor(dict(ADC, AIN3=3280.0))  # just under the 3V3 rail
+        with self.assertLogs('pi_tracker.sensor_loop', 'DEBUG') as logs:
+            self.sensor_loop().read_all()
+        self.assertEqual([topic for topic, _ in self.published],
+                         ['telemetry/thermistor/AIN0', 'telemetry/thermistor/AIN1', 'telemetry/thermistor/AIN2'])
+        self.assertIn('Thermistor: AIN3 at 3280.0 mV, open or shorted?', logs.output[-1])
 
     def test_no_thermistor_message_when_the_adc_read_fails(self):
         self.adc = FakeSensor(I2C_ERROR)

@@ -1,12 +1,13 @@
 """
-NTC thermistor in a voltage divider: divider voltage -> resistance -> temperature.
+NTC thermistors in voltage dividers: divider voltage -> resistance -> temperature.
 
-Wiring: 3.3 V -- 10 kΩ -- node -- NTC -- GND, with the node going to the ADC
-input CHANNEL through a 10 kΩ / 100 nF filter, which doesn't change the maths.
+Wiring, the same on every input in CHANNELS: 3.3 V -- 10 kΩ -- node -- NTC -- GND,
+with the node going to the ADC input through a 10 kΩ / 100 nF filter, which
+doesn't change the maths.
 """
 import math
 
-CHANNEL = 'AIN3'            # SGM58031 input the divider is wired to
+CHANNELS = ('AIN0', 'AIN1', 'AIN2', 'AIN3')  # SGM58031 inputs read as thermistors
 SUPPLY_V = 3.286            # the Sense HAT's 3V3, read on AIN3 with the NTC unplugged (2026-11-14)
 FIXED_OHM = 10000.0         # divider resistor between 3.3 V and the node
 THERMISTOR_TO_GROUND = True

@@ -1,6 +1,6 @@
 """
 The sensor loop: starts the Sense HAT sensors, reads them in turn, logs the
-readings at DEBUG and publishes the thermistor.
+readings at DEBUG and publishes the thermistors.
 
 A sensor that fails to start or to read is logged and skipped for that
 round. The other sensors carry on, and the failed one is tried again in the
@@ -42,7 +42,7 @@ class SensorLoop:
         self._publish = publish
         self._publish_every_s = publish_every_s
         self._on_round = on_round
-        self._last_thermistor_post = None
+        self._last_thermistor_post = {}  # channel -> time.monotonic() of its last message
 
     def run(self, stop_event, delay_s):
         """Read round after round until `stop_event` is set, then shut down the sensors that started."""
@@ -87,11 +87,11 @@ class SensorLoop:
     def _read_adc(self, sensor):
         adc = sensor.read_data()
         log.debug("SGM58031 %s", adc)
-        self._thermistor(adc)
+        for channel in thermistor.CHANNELS:
+            self._thermistor(channel, adc[channel])
 
-    def _thermistor(self, adc):
-        # Thermistor experiment: wiring and circuit values are in pi_tracker/sensors/thermistor.py
-        channel, millivolts = thermistor.CHANNEL, adc[thermistor.CHANNEL]
+    def _thermistor(self, channel, millivolts):
+        # Wiring and circuit values are in pi_tracker/sensors/thermistor.py
         volts = millivolts / 1000
         ohms = thermistor.resistance(volts)
         if ohms is None:
@@ -100,10 +100,11 @@ class SensorLoop:
         temp_c = thermistor.temperature_c(ohms)
         log.debug("Thermistor %.2f °C (%s %.1f mV, %.0f ohm)", temp_c, channel, millivolts, ohms)
         now = time.monotonic()
-        if self._last_thermistor_post is None or now - self._last_thermistor_post >= self._publish_every_s:
-            self._publish('telemetry/thermistor', json.dumps({
+        last = self._last_thermistor_post.get(channel)
+        if last is None or now - last >= self._publish_every_s:
+            self._publish(f'telemetry/thermistor/{channel}', json.dumps({
                 'temperature_c': round(temp_c, 2),
                 'voltage_v': round(volts, 4),
                 'resistance_ohm': round(ohms),
             }))
-            self._last_thermistor_post = now
+            self._last_thermistor_post[channel] = now
