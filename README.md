@@ -75,6 +75,25 @@ Publish them to `<client_id>/command` (`pi0w/command`) with QoS 1, not retained:
 - A command sent while the tracker is offline still arrives when it reconnects,
   so don't switch the heater on while `pi0w/status` says `offline`.
 
+## Offline
+While the tracker can't reach the broker, each telemetry round only reads the
+PiJuice's battery current and keeps it in memory, with its time. Back online,
+the next round first sends all of it, oldest first, in one message on
+`history/power_management`:
+
+    [{"time": "2026-12-07T10:00:00+00:00", "battery_current": 420}, ...]
+
+- `battery_current` is as `telemetry/power_management` has it: mA from the
+  PiJuice, or its error.
+- It's retained, so a subscriber that connects later still gets it, until the
+  next outage's history replaces it.
+- Up to 2000 readings are kept (over a day at a 50 s `intervals.telemetry_s`),
+  then the oldest go. A restart while offline loses them.
+- The tracker only notices it's offline after about two keepalives with nothing
+  from the broker (2 minutes at `mqtt.keepalive_s` 60). The rounds in between
+  go out as usual, but late: paho sends them once it's back, and nothing in
+  them says when they were read.
+
 ## Deploy
 `deploy/deploy.sh`, run on the Pi, installs the system files in `deploy/`, only
 those that changed, and installs `wireguard-tools` and `nftables` if they're missing:
@@ -129,6 +148,7 @@ aren't installed.
       heater.py          the saddle heater: relay and FET on the Sense HAT's P1 and P0, and its thermostat
       button.py          PiJuice SW1: a single press arms
       telemetry.py       the telemetry callbacks and the stats they publish
+      power_history.py   the PiJuice's battery current kept while offline, sent once back
       sensor_loop.py     starts and reads the sensors; one that fails is tried again next round
       workers.py         the GLib timer wrapper, and running the worker threads until SIGINT/SIGTERM
       failure_log.py     logs a job that keeps failing without flooding the log

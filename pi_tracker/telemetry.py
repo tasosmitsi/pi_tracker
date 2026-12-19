@@ -40,7 +40,13 @@ def run_thermostat(mqtt_client, saddle_heater):
         post_message(mqtt_client, 'errors', problem)
     return True
 
-def telemetry(mqtt_client, modem_watcher, pijuice):
+def telemetry(mqtt_client, modem_watcher, pijuice, history=None):
+    # Offline, only the PiJuice's battery current is read, into `history` (pi_tracker/power_history.py)
+    if history is not None and not mqtt_client.is_connected():
+        history.record(check_if_power_management_error_exist(pijuice.status.GetBatteryCurrent()))
+        return True
+    if history:
+        history.send(mqtt_client)  # older than this round, so first
     # The alarm and heater states first: they matter most, and a failed PiJuice read below mustn't hold them back.
     # The heater's only while the bike battery may be on: off, it can't heat, and its pause went out once.
     post_message(mqtt_client, 'telemetry/alarm_state', alarm.current.state)

@@ -13,12 +13,14 @@ HAVE_PAHO = importlib.util.find_spec('paho') is not None
 class FakeClient:
     def __init__(self):
         self.published = []
+        self.connected = True
 
     def is_connected(self):
-        return True
+        return self.connected
 
     def publish(self, topic, payload, qos=0, retain=False):
         self.published.append((topic, payload))
+        return types.SimpleNamespace(rc=0)  # paho's MQTT_ERR_SUCCESS
 
 
 class FakeOutput:
@@ -38,11 +40,16 @@ class FakePiJuice:
     """Every status call answers like the PiJuice library, or raises `error` when given one."""
 
     def __init__(self, error=None):
-        def answer(*args):
-            if error:
-                raise error
-            return {'data': 1, 'error': 'NO_ERROR'}
-        self.status = types.SimpleNamespace(**{name: answer for name in (
+        self.calls = []
+
+        def answer(name):
+            def call(*args):
+                self.calls.append(name)
+                if error:
+                    raise error
+                return {'data': 1, 'error': 'NO_ERROR'}
+            return call
+        self.status = types.SimpleNamespace(**{name: answer(name) for name in (
             'GetStatus', 'GetChargeLevel', 'GetFaultStatus', 'GetButtonEvents', 'GetBatteryTemperature',
             'GetBatteryVoltage', 'GetBatteryCurrent', 'GetIoVoltage', 'GetIoCurrent')})
 
@@ -72,6 +79,45 @@ class TelemetryTest(unittest.TestCase):
     @staticmethod
     def ina228(voltage_v):
         return types.SimpleNamespace(read_data=lambda: {'voltage_v': voltage_v})
+
+    def test_offline_only_the_battery_current_is_read_and_kept(self):
+        from pi_tracker.power_history import PowerHistory
+        history, pijuice = PowerHistory(), FakePiJuice()
+        self.client.connected = False
+        with self.assertLogs('pi_tracker.power_history', 'INFO'):
+            self.assertTrue(self.telemetry(self.client, self.no_modem, pijuice, history))
+        self.assertEqual(pijuice.calls, ['GetBatteryCurrent'])
+        self.assertEqual(len(history), 1)
+        self.assertEqual(self.client.published, [])
+
+    def test_back_online_what_was_kept_goes_out_before_the_round(self):
+        from pi_tracker.power_history import PowerHistory
+        history = PowerHistory()
+        self.client.connected = False
+        with self.assertLogs('pi_tracker.power_history', 'INFO'):
+            self.telemetry(self.client, self.no_modem, FakePiJuice(), history)
+            self.telemetry(self.client, self.no_modem, FakePiJuice(), history)
+            self.client.connected = True
+            self.telemetry(self.client, self.no_modem, FakePiJuice(), history)
+        topics = [topic for topic, _ in self.client.published]
+        self.assertEqual(topics[:2], ['bike1/history/power_management', 'bike1/telemetry/alarm_state'])
+        self.assertEqual([r['battery_current'] for r in json.loads(self.client.published[0][1])], [1, 1])
+        self.assertEqual(len(history), 0)
+
+    def test_offline_a_failed_pijuice_read_keeps_nothing_and_goes_to_the_timer(self):
+        from pi_tracker.power_history import PowerHistory
+        history = PowerHistory()
+        self.client.connected = False
+        with self.assertRaises(OSError):
+            self.telemetry(self.client, self.no_modem, FakePiJuice(OSError(121, 'Remote I/O error')), history)
+        self.assertEqual(len(history), 0)
+
+    def test_without_a_history_offline_telemetry_reads_everything_as_before(self):
+        pijuice = FakePiJuice()
+        self.client.connected = False
+        self.telemetry(self.client, self.no_modem, pijuice)
+        self.assertEqual(len(pijuice.calls), 9)
+        self.assertEqual(self.client.published, [])
 
     def test_without_a_modem_telemetry_still_goes_out(self):
         self.assertTrue(self.telemetry(self.client, self.no_modem, FakePiJuice()))
