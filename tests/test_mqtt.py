@@ -1,9 +1,12 @@
 import importlib.util
+import json
+import os
+import tempfile
 import types
 import unittest
 from unittest import mock
 
-from pi_tracker import alarm, heater, settings
+from pi_tracker import alarm, heater, history, settings
 from pi_tracker.failure_log import FailureLog
 
 # pi_tracker/net/mqtt.py needs paho-mqtt.
@@ -44,6 +47,7 @@ class FakeClient:
 class FakeMessageInfo:
     def __init__(self, calls):
         self.calls = calls
+        self.rc = 0  # paho's MQTT_ERR_SUCCESS
 
     def wait_for_publish(self, timeout=None):
         self.calls.append('wait')
@@ -261,6 +265,25 @@ class CommandDispatchTest(MqttTestCase):
             self.send('')
             self.send('make_coffee')
         self.assertEqual([e.rsplit(', ', 1)[1] for e in self.errors()], ['Unknown command.', 'Unknown command.'])
+
+
+class HistoryCommandTest(MqttTestCase):
+    def test_send_history_through_the_command_topic(self):
+        saved = history.current
+        self.addCleanup(setattr, history, 'current', saved)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with open(os.path.join(tmp.name, '2026-12-08T10-00-00Z_2026-12-08T11-00-00Z.jsonl'), 'w') as f:
+            f.write('{"time": "2026-12-08T10:00:00+00:00", "alarm_state": 0}\n')
+        history.current = history.History(['alarm_state'], directory=tmp.name)
+        self.mqtt.on_message(self.client, None, FakeMessage('bike1/command', 'send_history 2026-12-08'))
+        self.assertEqual(self.client.published[0][0], 'bike1/history/saved')
+        self.assertEqual(json.loads(self.client.published[0][1])['parts'], 1)
+        self.assertEqual(self.client.published[0][3], False)  # not retained
+        self.assertEqual(self.client.published[-1], ('bike1/errors', '', 0, False))
+        with self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
+            self.mqtt.on_message(self.client, None, FakeMessage('bike1/command', 'send_history 2026-12-08', retain=True))
+        self.assertIn('retained, so ignored', self.client.published[-1][1])
 
 
 class ConnectionTest(MqttTestCase):

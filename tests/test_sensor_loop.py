@@ -1,7 +1,8 @@
 import json
 import unittest
 
-from pi_tracker.sensor_loop import SensorLoop
+from pi_tracker import latest
+from pi_tracker.sensor_loop import LATEST_MAX_AGE_S, SensorLoop
 from pi_tracker.sensors import thermistor
 
 PRESSURE = {'pressure_hPa': 1017.37, 'temperature_C': 28.74}
@@ -159,6 +160,19 @@ class SensorLoopTest(unittest.TestCase):
         self.assertEqual([topic for topic, _ in self.published],
                          ['telemetry/thermistor/AIN0', 'telemetry/thermistor/AIN1', 'telemetry/thermistor/AIN2'])
         self.assertIn('Thermistor: AIN3 at 3280.0 mV, open or shorted?', logs.output[-1])
+
+    def test_every_adc_read_leaves_its_thermistors_for_the_history(self):
+        latest._readings.clear()
+        self.addCleanup(latest._readings.clear)
+        self.adc = FakeSensor(dict(ADC, AIN3=3280.0))  # AIN3 open
+        with self.assertLogs('pi_tracker.sensor_loop', 'DEBUG'):
+            self.sensor_loop().read_all()
+        published = dict(self.published)
+        for channel in ('AIN0', 'AIN1', 'AIN2'):
+            self.assertEqual(latest.get('thermistor.' + channel), published['telemetry/thermistor/' + channel])
+        self.assertIsNone(latest.get('thermistor.AIN3'))
+        self.assertIn('thermistor.AIN3', latest._readings)
+        self.assertEqual(latest._readings['thermistor.AIN0'][2], LATEST_MAX_AGE_S)
 
     def test_every_adc_read_hands_its_thermistors_on(self):
         self.adc = FakeSensor(dict(ADC, AIN0=3280.0), I2C_ERROR)  # AIN0 just under the 3V3 rail, then a failed read

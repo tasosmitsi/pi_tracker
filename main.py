@@ -6,18 +6,17 @@ import os
 import smbus2
 from pijuice import PiJuice
 
-from pi_tracker import alarm, bike_power, heater, log_setup, settings, systemd
+from pi_tracker import alarm, bike_power, heater, history, log_setup, settings, systemd
 from pi_tracker.button import check_button
 from pi_tracker.net.modem import ModemWatcher
 from pi_tracker.net.mqtt import mqtt_ini, mqtt_stop, post_message
-from pi_tracker.power_history import PowerHistory
 from pi_tracker.sensor_loop import SensorLoop
 from pi_tracker.sensors.i2c_bus import I2CBusManager
 from pi_tracker.sensors.ina228 import INA228
 from pi_tracker.sensors.lps22hb import LPS22HB
 from pi_tracker.sensors.sgm58031 import SGM58031
 from pi_tracker.sensors.tcs34725 import TCS34725
-from pi_tracker.telemetry import post_bike_battery, run_thermostat, telemetry
+from pi_tracker.telemetry import FIELDS, post_bike_battery, run_thermostat, telemetry
 from pi_tracker.workers import StoppableRestartableGiThread, run_with_main_loop
 
 log = logging.getLogger('main')
@@ -80,6 +79,11 @@ def main():
     bike_power.current = bike_power.BikePower(bike_cfg.off_below_v, bike_cfg.on_from_v, bike_cfg.settle_s,
                                               bike_cfg.post_while_off_s)
 
+    # Telemetry kept while the tracker can't reach the broker: sent once it's back, saved to a
+    # file per outage, or both. An outage still going on when the tracker stopped carries on;
+    # see pi_tracker/history.py
+    history.current = history.from_settings(settings.current.history, state_dir, FIELDS)
+
     # config.btn_state = {'data': {'SW1': 'NO_EVENT'}, 'error': 'NO_ERROR'}
 
     intervals = settings.current.intervals
@@ -122,8 +126,8 @@ def main():
 
             # A single press on SW1 arms the alarm.
             timers.append(StoppableRestartableGiThread(target=check_button, args=(pijuice, )).start(intervals.button_poll_s))
-            # Offline, telemetry keeps only the PiJuice's battery current, and sends it once back
-            timers.append(StoppableRestartableGiThread(target=telemetry, args=(mqtt_client, modem, pijuice, PowerHistory())).start(intervals.telemetry_s))
+            # Offline, telemetry only reads what the history keeps
+            timers.append(StoppableRestartableGiThread(target=telemetry, args=(mqtt_client, modem, pijuice)).start(intervals.telemetry_s))
             # The bike battery: a read takes a few ms, so a timer on the main loop, not a worker.
             # It's configured on its first read, which then waits 1 s for its first values (only
             # after the board got power); until it answers, the timer logs and tries again.

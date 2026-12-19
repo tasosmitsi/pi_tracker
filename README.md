@@ -47,6 +47,8 @@ in this table (a test checks that the two match).
 | `heater_on`, `heater_off` | the saddle heater's thermostat: `heater_on` switches the relay on and holds the hottest thermistor at 45 °C with the MOSFET; `heater_off` switches the MOSFET off, then the relay |
 | `heater_relay_on`, `heater_relay_off` | by hand: the saddle heater's relay, on P1 of the Sense HAT (B), on while P1 is high (the relay board's jumpers on H). Off switches the FET off first |
 | `heater_fet_on`, `heater_fet_off` | by hand: the saddle heater's MOSFET, on P0, fully on or off |
+| `list_history [FROM] [TO]` | lists the saved outages (all, without FROM) on `history/list`; see History |
+| `send_history FROM [TO]` | sends the saved readings from FROM to TO on `history/saved`, in parts; see History |
 
 - The new state goes out at once and with every telemetry round, on
   `telemetry/alarm_state` and `telemetry/heater` (`{"relay": 1, "fet": 0, "thermostat": 1, "paused": 0}`).
@@ -78,24 +80,66 @@ in this table (a test checks that the two match).
 - A command sent while the tracker is offline still arrives when it reconnects,
   so don't switch the heater on while `pi0w/status` says `offline`.
 
-## Offline
+## History
 While the tracker can't reach the broker, each telemetry round only reads the
-PiJuice's battery current and keeps it in memory, with its time. Back online,
-the next round first sends all of it, oldest first, in one message on
-`history/power_management`:
+fields in `history.fields` and keeps them with their time. Once it's back, the
+outage is sent, saved, or both (config.yml):
 
-    [{"time": "2026-12-07T10:00:00+00:00", "battery_current": 420}, ...]
+    history:
+      fields:
+        - power_management.battery_current
+        - bike_battery.current_a
+      send: true                 # once back online, the outage goes out on history, retained
+      save: false                # each outage also goes to a file in <state.directory>/history
+      max_readings: 2000         # the automatic send: the newest this many (the file keeps them all)
+      part_readings: 2000        # send_history: readings per message, on history/saved
+      max_send_readings: 50000   # send_history: a range with more than this is refused
 
-- `battery_current` is as `telemetry/power_management` has it: mA from the
-  PiJuice, or its error.
-- It's retained, so a subscriber that connects later still gets it, until the
-  next outage's history replaces it.
-- Up to 2000 readings are kept (over a day at a 50 s `intervals.telemetry_s`),
-  then the oldest go. A restart while offline loses them.
-- The tracker only notices it's offline after about two keepalives with nothing
-  from the broker (2 minutes at `mqtt.keepalive_s` 60). The rounds in between
-  go out as usual, but late: paho sends them once it's back, and nothing in
-  them says when they were read.
+- **Fields:** any field of the telemetry topics, named after its topic: the
+  topic without `telemetry/`, slashes as dots, then the field. For example
+  `power_management.io_current`, `modem.signal_quality`, `heater.relay`,
+  `bike_battery.voltage_v`, `thermistor.AIN0.temperature_c`, and `alarm_state`
+  on its own. A field that couldn't be read that round is `null`; the bike
+  battery's and the thermistors' readings count for a few seconds.
+- **Sent** on `history` at the first round back online, before its telemetry,
+  in one message:
+
+      {"start": "2026-12-08T10:02:10+00:00", "end": "2026-12-08T11:01:20+00:00",
+       "readings": [{"time": "2026-12-08T10:02:10+00:00", "power_management.battery_current": 420, ...}, ...]}
+
+  `start` and `end` are the outage's. `readings` are its newest
+  `history.max_readings`: in a longer outage the first reading comes after
+  `start`, and with `save` on its file has the rest. Retained, so a subscriber
+  that connects later still gets it, until the next outage replaces it.
+- **Saved** as it goes, one file per outage in `<state.directory>/history`,
+  a reading per line, straight to the file. While it goes on the file is
+  `2026-12-08T10-02-10Z.jsonl.part`, then it's renamed after its first and
+  last reading (UTC): `2026-12-08T10-02-10Z_2026-12-08T11-01-20Z.jsonl`.
+  After a restart in an outage, its file carries on.
+- **Commands**, for the saved outages:
+  - `list_history [FROM] [TO]` publishes them on `history/list`: each one's
+    file, start, end, and how many of its readings are in the range.
+  - `send_history FROM [TO]` sends the saved readings from FROM to TO on
+    `history/saved`, not retained, in parts of `history.part_readings`:
+
+        {"part": 1, "parts": 4, "start": "2026-12-08T10:02:10+00:00", "end": "2026-12-08T11:01:20+00:00",
+         "readings": [...]}
+
+    `part` and `parts` count across everything the command sends, so you can
+    tell whether you got it all. `start` and `end` are those of the outage the
+    part comes from, so two outages of 4000 readings come as 4 parts: 2 with
+    the first outage's start and end, then 2 with the second's. A range with
+    more than `history.max_send_readings` readings is refused on `errors`,
+    which says how many it has.
+  - FROM and TO are a date (`2026-12-08`: from its start, or to its end) or a
+    time (`2026-12-08T10:00`), UTC unless they end in an offset like
+    `+02:00`. Without TO the range ends with FROM's day, so
+    `send_history 2026-12-08` sends that day's readings.
+- The tracker notices an outage about two keepalives after it last heard from
+  the broker (2 minutes at `mqtt.keepalive_s` 60). The rounds before that go
+  out as usual, but late: paho sends them once it's back.
+- For 2 minutes after a start, or until MQTT connects, being offline isn't an
+  outage yet: the modem, the tunnel and MQTT are still coming up.
 
 ## Deploy
 `deploy/deploy.sh`, run on the Pi, installs the system files in `deploy/`, only
@@ -152,7 +196,8 @@ aren't installed.
       heater.py          the saddle heater: relay and FET on the Sense HAT's P1 and P0, and its thermostat
       button.py          PiJuice SW1: a single press arms
       telemetry.py       the telemetry callbacks and the stats they publish
-      power_history.py   the PiJuice's battery current kept while offline, sent once back
+      history.py         telemetry kept while offline: sent once back, saved per outage, or both
+      latest.py          the latest bike battery and thermistor readings, for the history
       sensor_loop.py     starts and reads the sensors; one that fails is tried again next round
       workers.py         the GLib timer wrapper, and running the worker threads until SIGINT/SIGTERM
       failure_log.py     logs a job that keeps failing without flooding the log

@@ -10,10 +10,13 @@ import json
 import logging
 import time
 
+from pi_tracker import latest
 from pi_tracker.failure_log import FailureLog
 from pi_tracker.sensors import thermistor
 
 log = logging.getLogger(__name__)
+
+LATEST_MAX_AGE_S = 5  # for the history: a thermistor reading counts this long (the heater's STALE_S)
 
 
 class _Step:
@@ -107,16 +110,15 @@ class SensorLoop:
         ohms = thermistor.resistance(volts)
         if ohms is None:
             log.debug("Thermistor: %s at %.1f mV, open or shorted?", channel, millivolts)
+            latest.put(f'thermistor.{channel}', None, LATEST_MAX_AGE_S)
             return None
         temp_c = thermistor.temperature_c(ohms)
         log.debug("Thermistor %.2f °C (%s %.1f mV, %.0f ohm)", temp_c, channel, millivolts, ohms)
+        values = {'temperature_c': round(temp_c, 2), 'voltage_v': round(volts, 4), 'resistance_ohm': round(ohms)}
+        latest.put(f'thermistor.{channel}', values, LATEST_MAX_AGE_S)
         now = time.monotonic()
         last = self._last_thermistor_post.get(channel)
         if last is None or now - last >= self._publish_every_s:
-            self._publish(f'telemetry/thermistor/{channel}', json.dumps({
-                'temperature_c': round(temp_c, 2),
-                'voltage_v': round(volts, 4),
-                'resistance_ohm': round(ohms),
-            }))
+            self._publish(f'telemetry/thermistor/{channel}', json.dumps(values))
             self._last_thermistor_post[channel] = now
         return temp_c

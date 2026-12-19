@@ -41,3 +41,12 @@ bike_battery:                  # the INA228's voltage says whether the bike batt
   on_from_v: 40                # ...on again from this; a voltage in between changes nothing
   settle_s: 3                  # a change counts once the readings have agreed this long
   post_while_off_s: 300        # while it's off, telemetry/bike_battery goes out this often; the heater and thermistors not at all
+
+history:                       # telemetry kept while the tracker can't reach the broker; README.md, History
+  fields:                      # the telemetry topic without telemetry/, slashes as dots, then the field
+    - power_management.battery_current
+  send: true                   # once back online, the outage goes out on history, retained
+  save: false                  # each outage also goes to a file in <state.directory>/history
+  max_readings: 2000           # the automatic send: the newest this many (the file keeps them all)
+  part_readings: 2000          # send_history: readings per message, on history/saved
+  max_send_readings: 50000     # send_history: a range with more than this is refused

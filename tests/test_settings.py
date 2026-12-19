@@ -76,6 +76,24 @@ class LoadTest(unittest.TestCase):
         self.assertEqual(loaded.mqtt, settings.MqttSettings())
         self.assertEqual(loaded.intervals.telemetry_s, 10)
 
+    def test_the_history_keeps_the_battery_current_and_sends_it_by_default(self):
+        self.assertEqual(settings.Settings().history, settings.HistorySettings(
+            fields=['power_management.battery_current'], send=True, save=False, max_readings=2000,
+            part_readings=2000, max_send_readings=50000))
+
+    def test_history_fields_are_a_list(self):
+        self.write('history:\n  fields:\n    - bike_battery.current_a\n    - alarm_state\n  save: true\n')
+        loaded = settings.load(self.path)
+        self.assertEqual(loaded.history.fields, ['bike_battery.current_a', 'alarm_state'])
+        self.assertTrue(loaded.history.save)
+
+    def test_a_single_history_field_without_a_list_keeps_the_default(self):
+        self.write('history:\n  fields: bike_battery.current_a\n')
+        with self.assertLogs('pi_tracker.settings', 'WARNING') as logs:
+            loaded = settings.load(self.path)
+        self.assertIn('history.fields should be list', logs.output[0])
+        self.assertEqual(loaded.history.fields, ['power_management.battery_current'])
+
     def test_the_config_yml_in_the_repo_loads_without_complaints(self):
         with self.assertNoLogs('pi_tracker.settings', 'WARNING'):
             settings.load(os.path.join(REPO, 'config.yml'))

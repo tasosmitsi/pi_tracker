@@ -70,6 +70,17 @@ class BikeBatterySettings:
 
 
 @dataclasses.dataclass(frozen=True)
+class HistorySettings:
+    # Telemetry kept while the tracker can't reach the broker; see pi_tracker/history.py
+    fields: list = dataclasses.field(default_factory=lambda: ['power_management.battery_current'])
+    send: bool = True                   # once back online, the outage goes out on history
+    save: bool = False                  # each outage also goes to a file in <state.directory>/history
+    max_readings: int = 2000            # the automatic send: the newest this many (the file keeps them all)
+    part_readings: int = 2000           # send_history: readings per message
+    max_send_readings: int = 50000      # send_history: a range with more than this is refused
+
+
+@dataclasses.dataclass(frozen=True)
 class Settings:
     mqtt: MqttSettings = dataclasses.field(default_factory=MqttSettings)
     intervals: IntervalSettings = dataclasses.field(default_factory=IntervalSettings)
@@ -77,6 +88,7 @@ class Settings:
     state: StateSettings = dataclasses.field(default_factory=StateSettings)
     heater: HeaterSettings = dataclasses.field(default_factory=HeaterSettings)
     bike_battery: BikeBatterySettings = dataclasses.field(default_factory=BikeBatterySettings)
+    history: HistorySettings = dataclasses.field(default_factory=HistorySettings)
 
 
 current = Settings()

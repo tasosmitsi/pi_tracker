@@ -1,11 +1,42 @@
 import json
 import logging
 
-from pi_tracker import alarm, bike_power, heater
+from pi_tracker import alarm, bike_power, heater, history, latest, settings
+from pi_tracker.failure_log import FailureLog
 from pi_tracker.net.modem import get_modem_stats_sync
 from pi_tracker.net.mqtt import post_message
+from pi_tracker.sensors import thermistor
 
 log = logging.getLogger(__name__)
+
+# telemetry/power_management: each field, and the PiJuice call that reads it
+POWER_MANAGEMENT = {
+    'status': 'GetStatus',
+    'charge_level': 'GetChargeLevel',
+    'fault_status': 'GetFaultStatus',
+    'button_events': 'GetButtonEvents',
+    'battery_temperature': 'GetBatteryTemperature',
+    'battery_voltage': 'GetBatteryVoltage',
+    'battery_current': 'GetBatteryCurrent',
+    'io_voltage': 'GetIoVoltage',
+    'io_current': 'GetIoCurrent',
+}
+
+# What the history can keep (pi_tracker/history.py): a telemetry topic without telemetry/,
+# slashes as dots, then the field
+FIELDS = (
+    ('alarm_state',)
+    + tuple('power_management.' + key for key in POWER_MANAGEMENT)
+    + tuple('modem.' + key for key in ('present', 'signal_quality', 'signal_recent', 'primary_port', 'power_state',
+                                       'current_modes'))
+    + tuple('heater.' + key for key in ('relay', 'fet', 'thermostat', 'paused'))
+    + tuple('bike_battery.' + key for key in ('voltage_v', 'current_a', 'power_w', 'energy_wh', 'charge_ah',
+                                              'temperature_c'))
+    + tuple(f'thermistor.{channel}.{key}' for channel in thermistor.CHANNELS
+            for key in ('temperature_c', 'voltage_v', 'resistance_ohm'))
+)
+
+_history_failures = {}  # source -> FailureLog: one that keeps failing doesn't flood the log
 
 def post_battery(mqtt_client, pijuice):
     publish_message = json.dumps(pijuice.status.GetChargeLevel())
@@ -22,6 +53,7 @@ def post_bike_battery(mqtt_client, ina228, power):
     `power` (pi_tracker/bike_power.py) says which readings go out, and the saddle heater follows it."""
     reading = {name: round(value, 4) for name, value in ina228.read_data().items()}
     log.debug("INA228 %s", reading)
+    latest.put('bike_battery', reading, max_age_s=max(5, 3 * settings.current.intervals.bike_battery_s))
     change, post = power.update(reading['voltage_v'])
     if post:
         post_message(mqtt_client, 'telemetry/bike_battery', json.dumps(reading))
@@ -40,13 +72,14 @@ def run_thermostat(mqtt_client, saddle_heater):
         post_message(mqtt_client, 'errors', problem)
     return True
 
-def telemetry(mqtt_client, modem_watcher, pijuice, history=None):
-    # Offline, only the PiJuice's battery current is read, into `history` (pi_tracker/power_history.py)
-    if history is not None and not mqtt_client.is_connected():
-        history.record(check_if_power_management_error_exist(pijuice.status.GetBatteryCurrent()))
+def telemetry(mqtt_client, modem_watcher, pijuice):
+    # Offline, only what the history keeps is read (pi_tracker/history.py)
+    keeper = history.current
+    if keeper is not None and not mqtt_client.is_connected():
+        keeper.record(read_fields(keeper.fields, modem_watcher, pijuice))
         return True
-    if history:
-        history.send(mqtt_client)  # older than this round, so first
+    if keeper is not None:
+        keeper.back_online(mqtt_client)  # an outage that just ended is older than this round, so first
     # The alarm and heater states first: they matter most, and a failed PiJuice read below mustn't hold them back.
     # The heater's only while the bike battery may be on: off, it can't heat, and its pause went out once.
     post_message(mqtt_client, 'telemetry/alarm_state', alarm.current.state)
@@ -56,22 +89,41 @@ def telemetry(mqtt_client, modem_watcher, pijuice, history=None):
     post_message(mqtt_client, 'telemetry/power_management', json.dumps(get_power_management_stats_sync(pijuice)))
     return True
 
-def get_power_management_stats_sync(pijuice):
-    stats = {}
-    stats['status'] = pijuice.status.GetStatus()
-    stats['charge_level'] = pijuice.status.GetChargeLevel()
-    stats['fault_status'] = pijuice.status.GetFaultStatus()
-    stats['button_events'] = pijuice.status.GetButtonEvents()
-    stats['battery_temperature'] = pijuice.status.GetBatteryTemperature()
-    stats['battery_voltage'] = pijuice.status.GetBatteryVoltage()
-    stats['battery_current'] = pijuice.status.GetBatteryCurrent()
-    stats['io_voltage'] = pijuice.status.GetIoVoltage()
-    stats['io_current'] = pijuice.status.GetIoCurrent()
+def get_power_management_stats_sync(pijuice, keys=tuple(POWER_MANAGEMENT)):
+    """The PiJuice's `keys` (all of telemetry/power_management by default): each its value, or its error."""
+    return {key: check_if_power_management_error_exist(getattr(pijuice.status, POWER_MANAGEMENT[key])())
+            for key in keys}
 
-    for key, value in stats.items():
-        stats[key] = check_if_power_management_error_exist(value)
+def read_fields(names, modem_watcher, pijuice):
+    """This round's values of `names` (from FIELDS), each read once: None for what couldn't be read."""
+    wanted = {}
+    for name in names:
+        source, _, key = name.rpartition('.')
+        wanted.setdefault(source, []).append(key)
+    values = {}
+    for source, keys in wanted.items():
+        failures = _history_failures.setdefault(source, FailureLog(f"Reading {source or 'alarm_state'} for the history", log))
+        try:
+            data = _read_source(source, keys, modem_watcher, pijuice)
+        except Exception as e:
+            failures.failed(e)
+            data = None
+        else:
+            failures.succeeded()
+        for key in keys:
+            values[f'{source}.{key}' if source else key] = None if data is None else data.get(key)
+    return {name: values[name] for name in names}
 
-    return stats
+def _read_source(source, keys, modem_watcher, pijuice):
+    if not source:
+        return {'alarm_state': alarm.current.state}
+    if source == 'power_management':
+        return get_power_management_stats_sync(pijuice, keys)
+    if source == 'modem':
+        return get_modem_stats_sync(modem_watcher.modem)
+    if source == 'heater':
+        return heater.current.state() if heater.current is not None else None
+    return latest.get(source)  # the bike battery and the thermistors: their latest reading
 
 def check_if_power_management_error_exist(reply):
     if "error" not in reply:
