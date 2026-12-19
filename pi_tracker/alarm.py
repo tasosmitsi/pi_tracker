@@ -8,7 +8,7 @@ new state on disk, never half a file.
 
 States: 0 un-armed, 1 armed, 3 panic. Nothing sets panic yet and 2 is not
 assigned. While it's anything but un-armed (armed()), the saddle heater
-pauses, the thermistors aren't read and SW1 isn't polled.
+pauses, the thermistors aren't read and SW2 isn't polled.
 
 main.py loads the saved state at start-up into `current`. Other modules use
 `alarm.current`; don't use `from pi_tracker.alarm import current`, that copy

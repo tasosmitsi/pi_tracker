@@ -34,7 +34,7 @@ class MqttSettings:
 @dataclasses.dataclass(frozen=True)
 class IntervalSettings:
     telemetry_s: int = 5                # GLib timers only take whole seconds
-    button_poll_s: int = 2              # SW1, polled while the alarm is disarmed; at most 10
+    button_poll_s: int = 2              # SW2, polled while the alarm is disarmed; at most 10
     bike_battery_s: int = 1
     thermostat_s: int = 1
     sensor_loop_s: float = 0.5

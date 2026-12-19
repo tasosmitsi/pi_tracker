@@ -42,7 +42,7 @@ in this table (a test checks that the two match).
 
 | Command | What it does |
 |---|---|
-| `arm_alarm` | arms the alarm; a press on the PiJuice's SW1 does too |
+| `arm_alarm` | arms the alarm; a press on the PiJuice's SW2 does too |
 | `disarm_alarm` | disarms it; only possible over MQTT |
 | `heater_on`, `heater_off` | the saddle heater's thermostat: `heater_on` switches the relay on and holds the hottest thermistor at 45 °C with the MOSFET; `heater_off` switches the MOSFET off, then the relay |
 | `heater_relay_on`, `heater_relay_off` | by hand: the saddle heater's relay, on P1 of the Sense HAT (B), on while P1 is high (the relay board's jumpers on H). Off switches the FET off first |
@@ -52,7 +52,7 @@ in this table (a test checks that the two match).
 
 - The new state goes out at once and with every telemetry round, on
   `telemetry/alarm_state` and `telemetry/heater` (`{"relay": 1, "fet": 0, "thermostat": 1, "paused": 0}`).
-- SW1 is read every `intervals.button_poll_s` (2 s) while the alarm is
+- SW2 is read every `intervals.button_poll_s` (2 s) while the alarm is
   disarmed, and not while it's armed: a press then does nothing, and
   `disarm_alarm` drops it, so it doesn't arm the alarm again afterwards.
   Armed, the PiJuice is still read at least every 10 s (by telemetry, or else
@@ -224,7 +224,7 @@ aren't installed.
       actions.py         what the commands do: arm and disarm, switch the heater
       commands.py        every command: its name, what it runs, its arguments
       heater.py          the saddle heater: relay and FET on the Sense HAT's P1 and P0, and its thermostat
-      button.py          PiJuice SW1: a single press arms; read only while disarmed
+      button.py          PiJuice SW2: a single press arms; read only while disarmed
       telemetry.py       the telemetry callbacks and the stats they publish
       history.py         telemetry kept as it goes out: saved to a file a day, and in memory while offline
       system_state.py    the tracker's state: alarm, link, bike battery

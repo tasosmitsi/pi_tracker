@@ -81,7 +81,7 @@ def main():
     # during an outage), and kept in memory while offline to send once back; see pi_tracker/history.py
     history.current = history.from_settings(settings.current.history, settings.current.outage, state_dir, FIELDS)
 
-    # config.btn_state = {'data': {'SW1': 'NO_EVENT'}, 'error': 'NO_ERROR'}
+    # config.btn_state = {'data': {'SW2': 'NO_EVENT'}, 'error': 'NO_ERROR'}
 
     intervals = settings.current.intervals
 
@@ -122,7 +122,7 @@ def main():
             # thread_post_modem = StoppableRestartableGiThread(target=post_modem, args=(mqtt_client, modem))
             # thread_post_battery = StoppableRestartableGiThread(target=post_battery, args=(mqtt_client, pijuice)).start(60)
 
-            # A single press on SW1 arms the alarm: polled while disarmed. While armed the PiJuice is
+            # A single press on SW2 arms the alarm: polled while disarmed. While armed the PiJuice is
             # still read now and then, or it takes the Pi for halted; see pi_tracker/button.py
             button.current = button.Button(pijuice, intervals.button_poll_s)
             timers.append(StoppableRestartableGiThread(target=button.current.check_button).start(intervals.button_poll_s))
