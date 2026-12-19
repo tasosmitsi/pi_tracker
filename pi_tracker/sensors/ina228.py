@@ -4,9 +4,11 @@ die temperature, and the energy and charge the chip adds up by itself.
 
 The chip is configured only when it isn't already: on its first read after it
 got power, and again after a power cut resets it. Configuring clears energy
-and charge, so they count from then on, across app restarts.
+and charge, so they count from then on, across app restarts. A read that
+configures it waits for its first values, which would otherwise read 0.
 """
 import logging
+import time
 
 from pi_tracker.sensors.base import BaseSensorManager
 
@@ -35,6 +37,7 @@ CONFIG_ADCRANGE = 0x0010      # shunt range ±40.96 mV instead of ±163.84 mV: 4
 # Continuous bus, shunt and temperature (MODE Fh), 1052 µs each, averaged over 256:
 # a new value about every 0.8 s. Written last when configuring, so it marks a configured chip.
 ADC_CONFIG_VALUE = 0xF << 12 | 5 << 9 | 5 << 6 | 5 << 3 | 5
+FIRST_VALUES_S = 1.0          # after configuring, until the first of those values is in
 
 VBUS_LSB_V = 195.3125e-6
 DIETEMP_LSB_C = 7.8125e-3
@@ -42,8 +45,9 @@ SECONDS_PER_HOUR = 3600
 
 
 class INA228(BaseSensorManager):
-    def __init__(self, bus, address, shunt_ohm=SHUNT_OHM, max_current_a=MAX_CURRENT_A):
+    def __init__(self, bus, address, shunt_ohm=SHUNT_OHM, max_current_a=MAX_CURRENT_A, sleep=time.sleep):
         super().__init__(bus, address)
+        self._sleep = sleep
         self._current_lsb = max_current_a / 2**19
         self._shunt_cal = round(13107.2e6 * self._current_lsb * shunt_ohm * 4)  # x4 for ADCRANGE 1
         if not 0 < self._shunt_cal <= 0x7FFF:
@@ -73,6 +77,8 @@ class INA228(BaseSensorManager):
                             "energy and charge start from 0", self._address)
             else:
                 log.info("INA228 at %#x configured; energy and charge start from 0", self._address)
+            # Its first averaged values take 0.8 s. Until they're in it reads 0 V, as if the bike battery were off
+            self._sleep(FIRST_VALUES_S)
         self._reads += 1
         lsb = self._current_lsb
         return {

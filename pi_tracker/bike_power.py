@@ -4,7 +4,9 @@ nothing it powers can run: the saddle heater pauses, the thermistors aren't
 read, and the battery's own reading goes out only every `post_while_off_s`.
 
 Off below `off_below_v` and on from `on_from_v`; a voltage in between changes
-nothing. A change counts once the readings have agreed for `settle_s`.
+nothing. The first reading that's on or off decides at once, so a heater_on
+restored at start-up knows where it stands. After that, a change counts once
+the readings have agreed for `settle_s`.
 """
 import logging
 import time
@@ -55,7 +57,7 @@ class BikePower:
             return None
         if self._pending is None or self._pending[0] != reading:
             self._pending = (reading, now)
-        if now - self._pending[1] < self._settle_s:
+        if self.on is not None and now - self._pending[1] < self._settle_s:
             return None
         self._pending = None
         self.on = reading

@@ -16,8 +16,9 @@ would never see the loaded state.
 import datetime
 import json
 import logging
-import os
 import threading
+
+from pi_tracker.state_file import write_atomically
 
 log = logging.getLogger(__name__)
 
@@ -86,27 +87,10 @@ class AlarmState:
             'changed_at': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
         }
         try:
-            _write_atomically(self.path, json.dumps(data) + '\n')
+            write_atomically(self.path, json.dumps(data) + '\n')
         except OSError as e:
             log.error("Can't save the alarm state to %s: %s. It only holds until the next restart.",
                       self.path, e)
 
 
 current = AlarmState()
-
-
-def _write_atomically(path, text):
-    directory = os.path.dirname(path) or '.'
-    os.makedirs(directory, exist_ok=True)
-    tmp = path + '.tmp'
-    with open(tmp, 'w') as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
-    # fsync the directory too, so the rename itself survives a power cut
-    fd = os.open(directory, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)

@@ -33,10 +33,13 @@ class FakeINA228:
 
 
 class ConfigureTest(unittest.TestCase):
+    def setUp(self):
+        self.sleeps = []
+
     def test_it_is_configured_on_the_first_read(self):
         chip = FakeINA228()
         with self.assertLogs('pi_tracker.sensors.ina228', 'INFO') as logs:
-            INA228(chip, 0x45).read_data()
+            INA228(chip, 0x45, sleep=self.sleeps.append).read_data()
         self.assertEqual(chip.writes, [
             (ina228.CONFIG, 0x4010),       # RSTACC and ADCRANGE: counts from 0, shunt range ±40.96 mV
             (ina228.CONFIG, 0x0010),
@@ -44,20 +47,22 @@ class ConfigureTest(unittest.TestCase):
             (ina228.ADC_CONFIG, 0xFB6D),   # continuous, 1052 us, 256 averages
         ])
         self.assertIn('configured; energy and charge start from 0', logs.output[0])
+        self.assertEqual(self.sleeps, [ina228.FIRST_VALUES_S])  # its values read 0 until then
 
     def test_a_configured_chip_is_left_alone_so_its_counts_carry_on(self):
         # The app restarted, the board kept its power
         chip = FakeINA228()
-        INA228(chip, 0x45).read_data()
+        INA228(chip, 0x45, sleep=self.sleeps.append).read_data()
         chip.writes.clear()
-        sensor = INA228(chip, 0x45)
+        sensor = INA228(chip, 0x45, sleep=self.sleeps.append)
         sensor.read_data()
         sensor.read_data()
         self.assertEqual(chip.writes, [])
+        self.assertEqual(self.sleeps, [ina228.FIRST_VALUES_S])  # only for the first read, which configured it
 
     def test_it_is_configured_again_after_a_power_cut(self):
         chip = FakeINA228()
-        sensor = INA228(chip, 0x45)
+        sensor = INA228(chip, 0x45, sleep=self.sleeps.append)
         sensor.read_data()
         chip.registers[ina228.ADC_CONFIG] = 0xFB68  # back to its reset value
         chip.writes.clear()
@@ -65,16 +70,17 @@ class ConfigureTest(unittest.TestCase):
             sensor.read_data()
         self.assertEqual(chip.writes[-1], (ina228.ADC_CONFIG, 0xFB6D))
         self.assertIn('lost its configuration', logs.output[0])
+        self.assertEqual(self.sleeps, [ina228.FIRST_VALUES_S] * 2)
 
     def test_an_ina238_is_refused_and_left_alone(self):
         chip = FakeINA228(device_id=0x2381)
         with self.assertRaisesRegex(RuntimeError, 'Not an INA228 at 0x45: DEVICE_ID is 0x2381'):
-            INA228(chip, 0x45).read_data()
+            INA228(chip, 0x45, sleep=self.sleeps.append).read_data()
         self.assertEqual(chip.writes, [])
 
     def test_an_i2c_error_is_raised_for_the_timer_to_log(self):
         with self.assertRaises(OSError):
-            INA228(FakeINA228(error=OSError(121, 'Remote I/O error')), 0x45).read_data()
+            INA228(FakeINA228(error=OSError(121, 'Remote I/O error')), 0x45, sleep=self.sleeps.append).read_data()
 
 
 class ReadDataTest(unittest.TestCase):

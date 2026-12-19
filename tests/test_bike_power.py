@@ -26,16 +26,28 @@ class BikePowerTest(unittest.TestCase):
         """Readings a second apart until the state follows them."""
         for _ in range(4):
             change, post = self.read(voltage_v)
-        self.assertIsNotNone(change)
+            if change is not None:
+                return
+        self.fail("%s V didn't switch it" % voltage_v)
 
-    def test_not_known_until_the_readings_agree_for_settle_s(self):
-        for _ in range(3):
-            self.assertEqual(self.read(52.4), (None, True))
-            self.assertIsNone(self.power.on)
+    def test_the_first_clear_reading_decides_at_once(self):
         with self.assertLogs('pi_tracker.bike_power', 'INFO') as logs:
             self.assertEqual(self.read(52.4), (True, True))
         self.assertIn('Bike battery on at 52.4 V', logs.output[0])
         self.assertTrue(self.power.on)
+
+    def test_a_first_reading_in_between_decides_nothing(self):
+        self.assertEqual(self.read(30.0), (None, True))
+        self.assertIsNone(self.power.on)
+
+    def test_after_the_first_reading_a_change_waits_settle_s(self):
+        # Off at start-up, then the bike battery is switched on
+        with self.assertLogs('pi_tracker.bike_power', 'INFO'):
+            self.assertEqual(self.read(0.0), (False, True))
+        for _ in range(3):
+            self.assertEqual(self.read(52.4), (None, False))
+        with self.assertLogs('pi_tracker.bike_power', 'INFO'):
+            self.assertEqual(self.read(52.4), (True, True))
 
     def test_off_once_under_off_below_v_for_settle_s(self):
         self.switch(52.0)

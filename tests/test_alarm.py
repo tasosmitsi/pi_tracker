@@ -66,7 +66,7 @@ class AlarmStateTest(unittest.TestCase):
 
     def test_a_failed_save_keeps_the_new_state_until_restart(self):
         state = alarm.AlarmState(self.path)
-        with mock.patch('pi_tracker.alarm._write_atomically', side_effect=OSError(30, 'Read-only file system')):
+        with mock.patch('pi_tracker.alarm.write_atomically', side_effect=OSError(30, 'Read-only file system')):
             with self.assertLogs('pi_tracker.alarm', 'ERROR'):
                 self.assertTrue(state.arm())
         self.assertEqual(state.state, alarm.ARMED)

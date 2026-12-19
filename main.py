@@ -60,13 +60,15 @@ def main():
     state_dir = os.path.expanduser(settings.current.state.directory)
     alarm.current = alarm.AlarmState(os.path.join(state_dir, alarm.FILE_NAME))
 
-    # The saddle heater, switched by MQTT commands: off from here until a command switches
-    # it on, and off again first thing when the app stops (below). Without its pins the
-    # tracker runs on, and the heater commands answer with an error.
+    # The saddle heater, switched by MQTT commands: off from here until a command, or a
+    # heater_on saved before the restart (below), switches it on, and off again first thing
+    # when the app stops. Without its pins the tracker runs on, and the heater commands
+    # answer with an error.
     try:
         heater_cfg = settings.current.heater
         heater.current = heater.SaddleHeater.open(setpoint_c=heater_cfg.setpoint_c, hysteresis_c=heater_cfg.hysteresis_c,
-                                                  cutoff_c=heater_cfg.cutoff_c)
+                                                  cutoff_c=heater_cfg.cutoff_c,
+                                                  path=os.path.join(state_dir, heater.FILE_NAME))
         log.info("Saddle heater ready, relay and FET off")
     except Exception:
         log.exception("Can't claim the saddle heater's pins, running without it")
@@ -121,8 +123,21 @@ def main():
             timers.append(StoppableRestartableGiThread(target=check_button, args=(pijuice, )).start(intervals.button_poll_s))
             timers.append(StoppableRestartableGiThread(target=telemetry, args=(mqtt_client, modem, pijuice)).start(intervals.telemetry_s))
             # The bike battery: a read takes a few ms, so a timer on the main loop, not a worker.
-            # It's configured on its first read; until it answers, the timer logs and tries again.
+            # It's configured on its first read, which then waits 1 s for its first values (only
+            # after the board got power); until it answers, the timer logs and tries again.
             bike_battery = INA228(bike_battery_bus, INA228_I2C_ADDRESS)
+            # A heater_on saved before the restart carries on (see pi_tracker/heater.py). One reading
+            # first: with the bike battery off it then waits, instead of clicking the relay on for a
+            # moment. If the INA228 doesn't answer, it carries on at once, as before patch 0031.
+            try:
+                post_bike_battery(mqtt_client, bike_battery, bike_power.current)
+            except Exception as e:
+                log.warning("Can't read the bike battery at start-up: %s", e)
+            if heater.current is not None:
+                try:
+                    heater.current.restore()
+                except Exception:
+                    log.exception("Can't switch the saddle heater back on")
             timers.append(StoppableRestartableGiThread(target=post_bike_battery, args=(mqtt_client, bike_battery, bike_power.current)).start(intervals.bike_battery_s))
 
             # Run the GLib main loop, with the workers next to it. Ctrl+C and SIGTERM

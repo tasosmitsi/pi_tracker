@@ -1,5 +1,9 @@
 import importlib.util
+import json
+import os
+import tempfile
 import unittest
+from unittest import mock
 
 from pi_tracker import heater
 
@@ -321,6 +325,186 @@ class PauseTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
+class SavedStateTest(unittest.TestCase):
+    """heater_on in heater.json, across a restart."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = os.path.join(directory.name, 'state', heater.FILE_NAME)
+        self.calls = []
+
+    def start(self):
+        """A heater on the file, as after a restart: both off."""
+        self.relay, self.fet = FakeOutput('relay', self.calls), FakeOutput('fet', self.calls)
+        self.clock = FakeClock()
+        return heater.SaddleHeater(self.relay, self.fet, clock=self.clock, path=self.path)
+
+    def saved_on(self):
+        """heater.json with heater_on on, as the tracker left it."""
+        saddle = self.start()
+        saddle.thermostat_on()
+        saddle.close()
+        del self.calls[:]
+
+    def saved(self):
+        with open(self.path) as f:
+            return json.load(f)['heater_on']
+
+    def write(self, text):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, 'w') as f:
+            f.write(text)
+
+    def test_heater_on_is_saved_and_carries_on_after_a_restart(self):
+        saddle = self.start()
+        saddle.thermostat_on()
+        self.assertIs(self.saved(), True)
+        saddle.close()
+        self.assertIs(self.saved(), True)  # stopping isn't heater_off
+        saddle = self.start()
+        self.assertEqual(saddle.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
+        with self.assertLogs('pi_tracker.heater', 'INFO') as logs:
+            saddle.restore()
+        self.assertEqual(saddle.state(), {'relay': 1, 'fet': 0, 'thermostat': 1, 'paused': 0})
+        self.assertIn('heater_on carries on from before the restart', logs.output[-1])
+
+    def test_a_heater_off_during_start_up_wins_over_the_saved_heater_on(self):
+        # The broker keeps QoS 1 commands sent while the tracker was down, and hands them over on connecting
+        self.saved_on()
+        saddle = self.start()
+        saddle.thermostat_off()
+        self.assertIs(self.saved(), False)
+        saddle.restore()
+        self.assertEqual(saddle.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
+
+    def test_a_command_by_hand_during_start_up_ends_the_saved_heater_on_too(self):
+        self.saved_on()
+        saddle = self.start()
+        saddle.switch_relay(False)
+        self.assertIs(self.saved(), False)
+        saddle.restore()
+        self.assertEqual(saddle.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
+
+    def test_heater_on_during_start_up_leaves_restore_nothing_to_do(self):
+        self.saved_on()
+        saddle = self.start()
+        saddle.thermostat_on()
+        with self.assertNoLogs('pi_tracker.heater', 'INFO'):
+            saddle.restore()
+        self.assertEqual(saddle.state(), {'relay': 1, 'fet': 0, 'thermostat': 1, 'paused': 0})
+
+    def test_once_closed_restore_does_nothing(self):
+        self.saved_on()
+        saddle = self.start()
+        saddle.close()
+        del self.calls[:]
+        saddle.restore()
+        self.assertEqual(self.calls, [])
+
+    def test_restore_doesnt_write_heater_json_again(self):
+        self.saved_on()
+        saddle = self.start()
+        with mock.patch('pi_tracker.heater.write_atomically') as write:
+            saddle.restore()
+        write.assert_not_called()
+        self.assertEqual(saddle.state()['thermostat'], 1)
+
+    def test_after_a_restore_missing_readings_are_reported_after_stale_s(self):
+        self.saved_on()
+        saddle = self.start()
+        saddle.restore()
+        self.assertIsNone(saddle.tick())  # the sensor loop hasn't started yet
+        self.clock.now += heater.STALE_S + 1
+        with self.assertLogs('pi_tracker.heater', 'WARNING'):
+            self.assertIn('no thermistor readings', saddle.tick())
+
+    def test_heater_off_is_saved(self):
+        saddle = self.start()
+        saddle.thermostat_on()
+        saddle.thermostat_off()
+        self.assertIs(self.saved(), False)
+        saddle = self.start()
+        saddle.restore()
+        self.assertEqual(saddle.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
+
+    def test_a_cut_off_saves_it_as_off(self):
+        saddle = self.start()
+        saddle.thermostat_on()
+        saddle.update_readings({'AIN3': 60.0})
+        with self.assertLogs('pi_tracker.heater', 'WARNING'):
+            saddle.tick()
+        self.assertIs(self.saved(), False)
+
+    def test_switching_by_hand_ends_it_and_isnt_saved(self):
+        saddle = self.start()
+        saddle.thermostat_on()
+        saddle.switch_relay(True)
+        self.assertIs(self.saved(), False)
+        saddle = self.start()
+        saddle.restore()
+        self.assertEqual(saddle.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
+
+    def test_restored_while_the_bike_battery_is_off_it_waits(self):
+        self.start().thermostat_on()
+        saddle = self.start()
+        saddle.pause()  # the first bike battery reading said off
+        del self.calls[:]
+        with self.assertLogs('pi_tracker.heater', 'INFO') as logs:
+            saddle.restore()
+        self.assertEqual(self.calls, [])
+        self.assertIn('once the bike battery is back', logs.output[-1])
+        saddle.resume()
+        self.assertEqual(self.calls, ['relay on'])
+
+    def test_only_a_change_is_written(self):
+        saddle = self.start()
+        saddle.thermostat_on()
+        with mock.patch('pi_tracker.heater.write_atomically') as write:
+            saddle.thermostat_on()  # already on
+            saddle.pause()
+            saddle.resume()
+            saddle.close()
+        write.assert_not_called()
+
+    def test_without_the_file_it_stays_off(self):
+        self.start().restore()
+        self.assertEqual(self.calls, [])
+
+    def test_an_unreadable_file_leaves_it_off(self):
+        self.write('{"heater_on": tr')
+        with self.assertLogs('pi_tracker.heater', 'ERROR') as logs:
+            saddle = self.start()
+        saddle.restore()
+        self.assertEqual(self.calls, [])
+        self.assertIn("Can't read the saved heater state", logs.output[0])
+
+    def test_an_unknown_value_leaves_it_off(self):
+        self.write('{"heater_on": 1}\n')
+        with self.assertLogs('pi_tracker.heater', 'ERROR') as logs:
+            saddle = self.start()
+        saddle.restore()
+        self.assertEqual(self.calls, [])
+        self.assertIn('Unknown heater state 1', logs.output[0])
+
+    def test_a_failed_save_is_logged_and_the_heater_still_works(self):
+        saddle = self.start()
+        with mock.patch('pi_tracker.heater.write_atomically', side_effect=OSError(30, 'Read-only file system')):
+            with self.assertLogs('pi_tracker.heater', 'ERROR') as logs:
+                saddle.thermostat_on()
+        self.assertEqual(saddle.state(), {'relay': 1, 'fet': 0, 'thermostat': 1, 'paused': 0})
+        self.assertIn("Can't save the heater state", logs.output[0])
+
+    def test_without_a_path_nothing_is_saved_or_restored(self):
+        saddle = heater.SaddleHeater(FakeOutput('relay', self.calls), FakeOutput('fet', self.calls))
+        with mock.patch('pi_tracker.heater.write_atomically') as write:
+            saddle.thermostat_on()
+            saddle.thermostat_off()
+            saddle.restore()
+        write.assert_not_called()
+        self.assertEqual(self.calls, ['relay on', 'fet off', 'relay off'])
+
+
 @unittest.skipUnless(HAVE_GPIOZERO, 'gpiozero is not installed')
 class PinsTest(unittest.TestCase):
     def setUp(self):
@@ -362,6 +546,15 @@ class PinsTest(unittest.TestCase):
         saddle.tick()
         self.assertEqual((self.relay_pin.state, self.fet_pin.state), (1, 0))
         saddle.close()
+
+    def test_the_path_is_passed_on(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, heater.FILE_NAME)
+            saddle = heater.SaddleHeater.open(pin_factory=self.factory, path=path)
+            saddle.thermostat_on()
+            saddle.close()
+            with open(path) as f:
+                self.assertIs(json.load(f)['heater_on'], True)
 
     def test_when_the_fet_pin_is_taken_the_relay_pin_is_let_go(self):
         from gpiozero import DigitalOutputDevice, GPIOPinInUse
