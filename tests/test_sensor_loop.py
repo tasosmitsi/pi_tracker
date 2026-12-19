@@ -143,6 +143,20 @@ class SensorLoopTest(unittest.TestCase):
                          ['telemetry/thermistor/AIN0', 'telemetry/thermistor/AIN1', 'telemetry/thermistor/AIN2'])
         self.assertIn('Thermistor: AIN3 at 3280.0 mV, open or shorted?', logs.output[-1])
 
+    def test_every_adc_read_hands_its_thermistors_on(self):
+        self.adc = FakeSensor(dict(ADC, AIN0=3280.0), I2C_ERROR)  # AIN0 just under the 3V3 rail, then a failed read
+        handed = []
+        sensor_loop = SensorLoop(self.pressure, self.light, self.adc, publish=lambda topic, payload: None,
+                                 publish_every_s=5, on_thermistors=handed.append)
+        sensor_loop.read_all()
+        with self.assertLogs('pi_tracker.sensor_loop', 'ERROR'):
+            sensor_loop.read_all()  # a failed read hands nothing on
+        self.assertEqual(handed, [{
+            'AIN0': None,
+            'AIN1': thermistor.temperature_c(thermistor.resistance(ADC['AIN1'] / 1000)),
+            'AIN2': thermistor.temperature_c(thermistor.resistance(ADC['AIN2'] / 1000)),
+            'AIN3': thermistor.temperature_c(thermistor.resistance(ADC['AIN3'] / 1000))}])
+
     def test_no_thermistor_message_when_the_adc_read_fails(self):
         self.adc = FakeSensor(I2C_ERROR)
         with self.assertLogs('pi_tracker.sensor_loop', 'ERROR'):

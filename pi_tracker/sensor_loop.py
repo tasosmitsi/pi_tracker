@@ -31,9 +31,11 @@ class SensorLoop:
     """Starts and reads each sensor once per round. `publish(topic, payload)` sends an MQTT message.
 
     `on_round()`, if given, is called after every round (the systemd watchdog uses it).
+    `on_thermistors(readings)`, if given, gets every ADC read's thermistors: channel -> °C,
+    or None when open or shorted (the saddle heater's thermostat uses them).
     """
 
-    def __init__(self, pressure, light, adc, publish, publish_every_s, on_round=None):
+    def __init__(self, pressure, light, adc, publish, publish_every_s, on_round=None, on_thermistors=None):
         self._steps = [
             _Step('LPS22HB', pressure, self._read_pressure),
             _Step('TCS34725', light, self._read_light),
@@ -42,6 +44,7 @@ class SensorLoop:
         self._publish = publish
         self._publish_every_s = publish_every_s
         self._on_round = on_round
+        self._on_thermistors = on_thermistors
         self._last_thermistor_post = {}  # channel -> time.monotonic() of its last message
 
     def run(self, stop_event, delay_s):
@@ -87,16 +90,18 @@ class SensorLoop:
     def _read_adc(self, sensor):
         adc = sensor.read_data()
         log.debug("SGM58031 %s", adc)
-        for channel in thermistor.CHANNELS:
-            self._thermistor(channel, adc[channel])
+        readings = {channel: self._thermistor(channel, adc[channel]) for channel in thermistor.CHANNELS}
+        if self._on_thermistors:
+            self._on_thermistors(readings)
 
     def _thermistor(self, channel, millivolts):
+        """Logs and publishes one input, and returns its °C, or None when open or shorted."""
         # Wiring and circuit values are in pi_tracker/sensors/thermistor.py
         volts = millivolts / 1000
         ohms = thermistor.resistance(volts)
         if ohms is None:
             log.debug("Thermistor: %s at %.1f mV, open or shorted?", channel, millivolts)
-            return
+            return None
         temp_c = thermistor.temperature_c(ohms)
         log.debug("Thermistor %.2f °C (%s %.1f mV, %.0f ohm)", temp_c, channel, millivolts, ohms)
         now = time.monotonic()
@@ -108,3 +113,4 @@ class SensorLoop:
                 'resistance_ohm': round(ohms),
             }))
             self._last_thermistor_post[channel] = now
+        return temp_c

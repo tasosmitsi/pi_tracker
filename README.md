@@ -41,14 +41,26 @@ Publish them to `<client_id>/command` (`pi0w/command`) with QoS 1, not retained:
 |---|---|
 | `arm_alarm` | arms the alarm; a press on the PiJuice's SW1 does too |
 | `disarm_alarm` | disarms it; only possible over MQTT |
-| `heater_relay_on`, `heater_relay_off` | the saddle heater's relay, on P1 of the Sense HAT (B), on while P1 is high (the relay board's jumpers on H). Off switches the FET off first |
-| `heater_fet_on`, `heater_fet_off` | the saddle heater's MOSFET, on P0, fully on or off |
+| `heater_on`, `heater_off` | the saddle heater's thermostat: `heater_on` switches the relay on and holds the hottest thermistor at 45 °C with the MOSFET; `heater_off` switches the MOSFET off, then the relay |
+| `heater_relay_on`, `heater_relay_off` | by hand: the saddle heater's relay, on P1 of the Sense HAT (B), on while P1 is high (the relay board's jumpers on H). Off switches the FET off first |
+| `heater_fet_on`, `heater_fet_off` | by hand: the saddle heater's MOSFET, on P0, fully on or off |
 
 - The new state goes out at once and with every telemetry round, on
-  `telemetry/alarm_state` and `telemetry/heater` (`{"relay": 1, "fet": 0}`).
-- The heater has no temperature control yet: watch the saddle's NTC
-  (`telemetry/thermistor/AIN3`) and switch it off yourself. Both outputs are off
-  when the tracker starts, and switched off when it stops.
+  `telemetry/alarm_state` and `telemetry/heater` (`{"relay": 1, "fet": 0, "thermostat": 1}`).
+- The thermostat looks once a second (`intervals.thermostat_s`). It switches the
+  MOSFET off once the hottest thermistor reaches `heater.setpoint_c` (45 °C), and
+  on again `heater.hysteresis_c` (1 °C) below that. Every input in `CHANNELS`
+  (`pi_tracker/sensors/thermistor.py`) counts, so leave out any input without an
+  NTC: left floating, it reads about 120 °C.
+- Unless every thermistor has a reading from the last 5 s, and none is open or
+  shorted, the thermostat keeps the MOSFET off and says why on `pi0w/errors`.
+- However the heater was switched on, a thermistor at `heater.cutoff_c` (55 °C)
+  switches the MOSFET and the relay off, with a message on `pi0w/errors`.
+  `heater_on` starts it again.
+- The `heater_relay_*` and `heater_fet_*` commands still switch by hand. They end
+  the thermostat, and take the MOSFET off unless they switch it on.
+- Both outputs are off when the tracker starts, and switched off when it stops.
+  After a restart the thermostat stays off until the next `heater_on`.
 - A heater command published with retain on works once, when it arrives. The
   copy the broker keeps, and hands out again on every reconnect, is ignored.
 - A command sent while the tracker is offline still arrives when it reconnects,
@@ -105,7 +117,7 @@ aren't installed.
     pi_tracker/
       alarm.py           alarm state, saved to alarm.json on every change
       actions.py         what the commands do: arm and disarm, switch the heater
-      heater.py          the saddle heater: relay and FET on the Sense HAT's P1 and P0
+      heater.py          the saddle heater: relay and FET on the Sense HAT's P1 and P0, and its thermostat
       button.py          PiJuice SW1: a single press arms
       telemetry.py       the telemetry callbacks and the stats they publish
       sensor_loop.py     starts and reads the sensors; one that fails is tried again next round

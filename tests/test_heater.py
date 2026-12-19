@@ -41,11 +41,11 @@ class SwitchingTest(unittest.TestCase):
 
     def test_each_switches_on_its_own(self):
         self.heater.switch_relay(True)
-        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0})
+        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 0})
         self.heater.switch_fet(True)
-        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 1})
+        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 1, 'thermostat': 0})
         self.heater.switch_fet(False)
-        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0})
+        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 0})
 
     def test_relay_off_switches_the_fet_off_first(self):
         # So the relay never breaks the heater's current
@@ -54,7 +54,7 @@ class SwitchingTest(unittest.TestCase):
         del self.calls[:]
         self.heater.switch_relay(False)
         self.assertEqual(self.calls, ['fet off', 'relay off'])
-        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0})
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0})
 
     def test_the_relay_goes_off_even_when_the_fet_fails(self):
         self.heater.switch_relay(True)
@@ -79,6 +79,126 @@ class SwitchingTest(unittest.TestCase):
         self.assertEqual(self.calls[-2:], ['fet close', 'relay close'])
 
 
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class ThermostatTest(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.relay = FakeOutput('relay', self.calls)
+        self.fet = FakeOutput('fet', self.calls)
+        self.clock = FakeClock()
+        self.heater = heater.SaddleHeater(self.relay, self.fet, setpoint_c=45.0, hysteresis_c=1.0, cutoff_c=55.0,
+                                          clock=self.clock)
+
+    def step(self, **readings):
+        """New readings from the sensor loop, then a tick; returns what the tick reported."""
+        self.heater.update_readings(readings)
+        return self.heater.tick()
+
+    def test_heater_on_switches_the_relay_on_and_the_fet_follows_the_hottest(self):
+        self.heater.thermostat_on()
+        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 1})
+        self.step(AIN0=30.0, AIN3=40.0)
+        self.assertEqual(self.fet.value, 1)
+        self.step(AIN0=45.0, AIN3=40.0)   # the hottest reaches the setpoint
+        self.assertEqual(self.fet.value, 0)
+        self.step(AIN0=44.5, AIN3=40.0)   # within the hysteresis: stays off
+        self.assertEqual(self.fet.value, 0)
+        self.step(AIN0=44.0, AIN3=40.0)   # 1 °C under: on again
+        self.assertEqual(self.fet.value, 1)
+        self.step(AIN0=44.5, AIN3=40.0)   # within the hysteresis: stays on
+        self.assertEqual(self.fet.value, 1)
+
+    def test_the_fet_is_only_switched_when_it_changes(self):
+        self.heater.thermostat_on()
+        for _ in range(3):
+            self.step(AIN3=40.0)
+        self.assertEqual(self.calls, ['relay on', 'fet on'])
+
+    def test_heater_off_ends_it_fet_first(self):
+        self.heater.thermostat_on()
+        self.step(AIN3=40.0)
+        del self.calls[:]
+        self.heater.thermostat_off()
+        self.assertEqual(self.calls, ['fet off', 'relay off'])
+        self.step(AIN3=40.0)
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0})
+
+    def test_nothing_is_switched_before_heater_on(self):
+        self.step(AIN3=40.0)
+        self.assertEqual(self.calls, [])
+
+    def test_old_readings_switch_the_fet_off_and_are_reported_once(self):
+        self.heater.thermostat_on()
+        self.step(AIN3=40.0)
+        self.clock.now += heater.STALE_S + 1
+        with self.assertLogs('pi_tracker.heater', 'WARNING'):
+            self.assertIn('no thermistor readings', self.heater.tick())
+        self.assertEqual(self.fet.value, 0)
+        self.assertIsNone(self.heater.tick())
+        self.assertEqual(self.relay.value, 1)  # ready for when the readings are back
+        self.step(AIN3=40.0)
+        self.assertEqual(self.fet.value, 1)
+
+    def test_without_any_readings_the_fet_stays_off(self):
+        self.heater.thermostat_on()
+        with self.assertLogs('pi_tracker.heater', 'WARNING'):
+            self.assertIn('no thermistor readings', self.heater.tick())
+        self.assertEqual(self.fet.value, 0)
+
+    def test_an_open_or_shorted_thermistor_switches_the_fet_off(self):
+        # It might be the hottest spot
+        self.heater.thermostat_on()
+        self.step(AIN0=30.0, AIN3=40.0)
+        with self.assertLogs('pi_tracker.heater', 'WARNING'):
+            self.assertIn('AIN0 open or shorted', self.step(AIN0=None, AIN3=40.0))
+        self.assertEqual(self.fet.value, 0)
+
+    def test_the_cut_off_switches_both_off_and_ends_the_thermostat(self):
+        self.heater.thermostat_on()
+        self.step(AIN3=40.0)
+        del self.calls[:]
+        with self.assertLogs('pi_tracker.heater', 'WARNING'):
+            self.assertIn('cut off: AIN1 at 55.0 °C', self.step(AIN1=55.0, AIN3=40.0))
+        self.assertEqual(self.calls, ['fet off', 'relay off'])
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0})
+        self.assertIsNone(self.step(AIN1=56.0, AIN3=40.0))  # all off: nothing more to do or say
+
+    def test_the_cut_off_also_watches_a_heater_switched_by_hand(self):
+        self.heater.switch_relay(True)
+        self.heater.switch_fet(True)
+        with self.assertLogs('pi_tracker.heater', 'WARNING'):
+            self.assertIn('cut off', self.step(AIN3=60.0))
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0})
+
+    def test_the_cut_off_counts_a_hot_reading_while_another_is_broken(self):
+        self.heater.switch_relay(True)
+        with self.assertLogs('pi_tracker.heater', 'WARNING'):
+            self.assertIn('cut off', self.step(AIN0=None, AIN3=60.0))
+        self.assertEqual(self.relay.value, 0)
+
+    def test_a_command_by_hand_ends_the_thermostat_and_takes_the_fet_off(self):
+        self.heater.thermostat_on()
+        self.step(AIN3=40.0)
+        self.heater.switch_relay(True)
+        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 0})
+        self.step(AIN3=40.0)  # the thermostat doesn't switch it on again
+        self.assertEqual(self.fet.value, 0)
+
+    def test_once_closed_tick_does_nothing(self):
+        self.heater.thermostat_on()
+        self.heater.close()
+        del self.calls[:]
+        self.assertIsNone(self.step(AIN3=60.0))
+        self.assertEqual(self.calls, [])
+
+
 @unittest.skipUnless(HAVE_GPIOZERO, 'gpiozero is not installed')
 class PinsTest(unittest.TestCase):
     def setUp(self):
@@ -91,12 +211,12 @@ class PinsTest(unittest.TestCase):
         saddle = heater.SaddleHeater.open(pin_factory=self.factory)
         self.assertEqual((self.relay_pin.function, self.fet_pin.function), ('output', 'output'))
         self.assertEqual((self.relay_pin.state, self.fet_pin.state), (0, 0))
-        self.assertEqual(saddle.state(), {'relay': 0, 'fet': 0})
+        self.assertEqual(saddle.state(), {'relay': 0, 'fet': 0, 'thermostat': 0})
 
         saddle.switch_relay(True)
         saddle.switch_fet(True)
         self.assertEqual((self.relay_pin.state, self.fet_pin.state), (1, 1))
-        self.assertEqual(saddle.state(), {'relay': 1, 'fet': 1})
+        self.assertEqual(saddle.state(), {'relay': 1, 'fet': 1, 'thermostat': 0})
         saddle.close()
 
     def test_closed_it_drives_nothing_and_takes_no_commands(self):
@@ -109,6 +229,17 @@ class PinsTest(unittest.TestCase):
         self.assertEqual((self.relay_pin.function, self.fet_pin.function), ('input', 'input'))
         with self.assertRaises(GPIODeviceClosed):
             saddle.switch_fet(True)
+
+    def test_the_thermostat_settings_are_passed_on(self):
+        saddle = heater.SaddleHeater.open(pin_factory=self.factory, setpoint_c=40.0, hysteresis_c=2.0, cutoff_c=50.0)
+        saddle.thermostat_on()
+        saddle.update_readings({'AIN3': 38.0})
+        saddle.tick()
+        self.assertEqual((self.relay_pin.state, self.fet_pin.state), (1, 1))  # 2 °C under 40: on
+        saddle.update_readings({'AIN3': 40.0})
+        saddle.tick()
+        self.assertEqual((self.relay_pin.state, self.fet_pin.state), (1, 0))
+        saddle.close()
 
     def test_when_the_fet_pin_is_taken_the_relay_pin_is_let_go(self):
         from gpiozero import DigitalOutputDevice, GPIOPinInUse

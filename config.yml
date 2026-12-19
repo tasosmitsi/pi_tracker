@@ -20,6 +20,7 @@ intervals:
   telemetry_s: 5               # whole seconds
   button_poll_s: 2             # whole seconds
   bike_battery_s: 1            # whole seconds; the INA228 on the bike battery
+  thermostat_s: 1              # whole seconds; the saddle heater's thermostat
   sensor_loop_s: 0.5
 
 log:
@@ -29,3 +30,8 @@ log:
 
 state:
   directory: ~/.local/state/pi_tracker   # alarm state etc.; outside the repo so autosync can't delete it
+
+heater:
+  setpoint_c: 45               # heater_on holds the hottest thermistor here: the FET goes off at this...
+  hysteresis_c: 1              # ...and on again this far below it
+  cutoff_c: 55                 # however it was switched on, the heater goes off completely at this

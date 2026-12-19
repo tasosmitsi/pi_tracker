@@ -67,7 +67,16 @@ class TelemetryTest(unittest.TestCase):
         heater.current = heater.SaddleHeater(relay, fet)
         with self.assertRaises(OSError):
             self.telemetry(self.client, self.no_modem, FakePiJuice(OSError(121, 'Remote I/O error')))
-        self.assertEqual(self.client.published[1], ('bike1/telemetry/heater', '{"relay": 1, "fet": 0}'))
+        self.assertEqual(self.client.published[1], ('bike1/telemetry/heater', '{"relay": 1, "fet": 0, "thermostat": 0}'))
+
+    def test_the_thermostat_posts_its_problems_on_errors_and_keeps_its_timer(self):
+        from pi_tracker.telemetry import run_thermostat
+        problems = [None, "Saddle heater: AIN0 open or shorted. FET off until it reads again"]
+        saddle = types.SimpleNamespace(tick=lambda: problems.pop(0))
+        self.assertTrue(run_thermostat(self.client, saddle))
+        self.assertEqual(self.client.published, [])
+        self.assertTrue(run_thermostat(self.client, saddle))
+        self.assertEqual(self.client.published, [('bike1/errors', "Saddle heater: AIN0 open or shorted. FET off until it reads again")])
 
     def test_the_bike_battery_is_published_rounded(self):
         ina228 = types.SimpleNamespace(read_data=lambda: {'voltage_v': 52.00048828125, 'current_a': -3.0001953125})

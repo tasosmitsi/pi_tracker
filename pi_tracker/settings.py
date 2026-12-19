@@ -36,6 +36,7 @@ class IntervalSettings:
     telemetry_s: int = 5                # GLib timers only take whole seconds
     button_poll_s: int = 2
     bike_battery_s: int = 1
+    thermostat_s: int = 1
     sensor_loop_s: float = 0.5
 
 
@@ -54,11 +55,19 @@ class StateSettings:
 
 
 @dataclasses.dataclass(frozen=True)
+class HeaterSettings:
+    setpoint_c: float = 45.0            # heater_on holds the hottest thermistor here: the FET goes off at this...
+    hysteresis_c: float = 1.0           # ...and on again this far below it
+    cutoff_c: float = 55.0              # however it was switched on, the heater goes off completely at this
+
+
+@dataclasses.dataclass(frozen=True)
 class Settings:
     mqtt: MqttSettings = dataclasses.field(default_factory=MqttSettings)
     intervals: IntervalSettings = dataclasses.field(default_factory=IntervalSettings)
     log: LogSettings = dataclasses.field(default_factory=LogSettings)
     state: StateSettings = dataclasses.field(default_factory=StateSettings)
+    heater: HeaterSettings = dataclasses.field(default_factory=HeaterSettings)
 
 
 current = Settings()

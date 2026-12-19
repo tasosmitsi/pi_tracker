@@ -24,6 +24,13 @@ def post_bike_battery(mqtt_client, ina228):
     post_message(mqtt_client, 'telemetry/bike_battery', json.dumps(reading))
     return True
 
+def run_thermostat(mqtt_client, saddle_heater):
+    """The saddle heater's thermostat, on a timer of its own. A problem goes out on errors."""
+    problem = saddle_heater.tick()
+    if problem:
+        post_message(mqtt_client, 'errors', problem)
+    return True
+
 def telemetry(mqtt_client, modem_watcher, pijuice):
     # The alarm and heater states first: they matter most, and a failed PiJuice read below mustn't hold them back
     post_message(mqtt_client, 'telemetry/alarm_state', alarm.current.state)

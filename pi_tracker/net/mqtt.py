@@ -10,7 +10,7 @@ from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 
 from pi_tracker import alarm, heater, settings
-from pi_tracker.actions import arm_alarm, disarm_alarm, switch_heater_fet, switch_heater_relay
+from pi_tracker.actions import arm_alarm, disarm_alarm, switch_heater_fet, switch_heater_relay, switch_heater_thermostat
 from pi_tracker.failure_log import FailureLog
 
 log = logging.getLogger(__name__)
@@ -118,6 +118,8 @@ HEATER_COMMANDS = {
     'heater_relay_off': (switch_heater_relay, False),  # the FET goes off first
     'heater_fet_on': (switch_heater_fet, True),
     'heater_fet_off': (switch_heater_fet, False),
+    'heater_on': (switch_heater_thermostat, True),
+    'heater_off': (switch_heater_thermostat, False),
 }
 
 # Callback function for when a message is received

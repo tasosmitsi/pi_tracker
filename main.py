@@ -16,7 +16,7 @@ from pi_tracker.sensors.ina228 import INA228
 from pi_tracker.sensors.lps22hb import LPS22HB
 from pi_tracker.sensors.sgm58031 import SGM58031
 from pi_tracker.sensors.tcs34725 import TCS34725
-from pi_tracker.telemetry import post_bike_battery, telemetry
+from pi_tracker.telemetry import post_bike_battery, run_thermostat, telemetry
 from pi_tracker.workers import StoppableRestartableGiThread, run_with_main_loop
 
 log = logging.getLogger('main')
@@ -41,7 +41,8 @@ def sensor_worker(mqtt_client, watchdog, stop_event):
                                  SGM58031(bus, SGM_I2C_ADDRESS),
                                  publish=functools.partial(post_message, mqtt_client),
                                  publish_every_s=intervals.telemetry_s,
-                                 on_round=watchdog.round_done if watchdog else None)
+                                 on_round=watchdog.round_done if watchdog else None,
+                                 on_thermistors=heater.current.update_readings if heater.current else None)
         sensor_loop.run(stop_event, intervals.sensor_loop_s)
 
 def main():
@@ -62,7 +63,9 @@ def main():
     # it on, and off again first thing when the app stops (below). Without its pins the
     # tracker runs on, and the heater commands answer with an error.
     try:
-        heater.current = heater.SaddleHeater.open()
+        heater_cfg = settings.current.heater
+        heater.current = heater.SaddleHeater.open(setpoint_c=heater_cfg.setpoint_c, hysteresis_c=heater_cfg.hysteresis_c,
+                                                  cutoff_c=heater_cfg.cutoff_c)
         log.info("Saddle heater ready, relay and FET off")
     except Exception:
         log.exception("Can't claim the saddle heater's pins, running without it")
@@ -87,6 +90,12 @@ def main():
         if interval_s:
             watchdog = systemd.Watchdog(max_round_age_s=interval_s)
             timers.append(StoppableRestartableGiThread(target=watchdog.feed).start(max(1, int(interval_s))))
+
+        # The saddle heater's thermostat: it only switches the FET after heater_on, but its
+        # cut-off also watches a heater switched by hand. The sensor loop feeds it the
+        # thermistors; see pi_tracker/heater.py
+        if heater.current is not None:
+            timers.append(StoppableRestartableGiThread(target=run_thermostat, args=(mqtt_client, heater.current)).start(intervals.thermostat_s))
 
         # The workers: blocking loops, each in a thread of its own; the thread takes the
         # function's name. Add more by passing them to run_with_main_loop() too.

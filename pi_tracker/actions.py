@@ -30,7 +30,18 @@ def switch_heater_fet(on):
     _log_heater()
     return True
 
+def switch_heater_thermostat(on):
+    """heater_on and heater_off. Returns False if there's no heater."""
+    if heater.current is None:
+        return False
+    if on:
+        heater.current.thermostat_on()
+    else:
+        heater.current.thermostat_off()
+    _log_heater()
+    return True
+
 def _log_heater():
     state = heater.current.state()
-    log.info("Saddle heater: relay %s, FET %s",
-             'on' if state['relay'] else 'off', 'on' if state['fet'] else 'off')
+    log.info("Saddle heater: relay %s, FET %s, thermostat %s",
+             *('on' if state[name] else 'off' for name in ('relay', 'fet', 'thermostat')))
