@@ -6,8 +6,7 @@ import os
 import smbus2
 from pijuice import PiJuice
 
-from pi_tracker import alarm, bike_power, heater, history, log_setup, settings, system_state, systemd
-from pi_tracker.button import check_button
+from pi_tracker import alarm, bike_power, button, heater, history, log_setup, settings, system_state, systemd
 from pi_tracker.net.modem import ModemWatcher
 from pi_tracker.net.mqtt import mqtt_ini, mqtt_stop, post_message
 from pi_tracker.sensor_loop import SensorLoop
@@ -41,7 +40,8 @@ def sensor_worker(mqtt_client, watchdog, stop_event):
                                  publish_every_s=intervals.telemetry_s,
                                  on_round=watchdog.round_done if watchdog else None,
                                  on_thermistors=heater.current.update_readings if heater.current else None,
-                                 thermistors_paused=bike_power.is_off)
+                                 # Only the heater uses them, and it's paused while either holds
+                                 thermistors_paused=lambda: bike_power.is_off() or alarm.armed())
         sensor_loop.run(stop_event, intervals.sensor_loop_s)
 
 def main():
@@ -60,8 +60,8 @@ def main():
 
     # The saddle heater, switched by MQTT commands: off from here until a command, or a
     # heater_on saved before the restart (below), switches it on, and off again first thing
-    # when the app stops. Without its pins the tracker runs on, and the heater commands
-    # answer with an error.
+    # when the app stops. While the alarm is armed (as just loaded) it's paused. Without its
+    # pins the tracker runs on, and the heater commands answer with an error.
     try:
         heater_cfg = settings.current.heater
         heater.current = heater.SaddleHeater.open(setpoint_c=heater_cfg.setpoint_c, hysteresis_c=heater_cfg.hysteresis_c,
@@ -122,8 +122,10 @@ def main():
             # thread_post_modem = StoppableRestartableGiThread(target=post_modem, args=(mqtt_client, modem))
             # thread_post_battery = StoppableRestartableGiThread(target=post_battery, args=(mqtt_client, pijuice)).start(60)
 
-            # A single press on SW1 arms the alarm.
-            timers.append(StoppableRestartableGiThread(target=check_button, args=(pijuice, )).start(intervals.button_poll_s))
+            # A single press on SW1 arms the alarm: polled while disarmed. While armed the PiJuice is
+            # still read now and then, or it takes the Pi for halted; see pi_tracker/button.py
+            button.current = button.Button(pijuice, intervals.button_poll_s)
+            timers.append(StoppableRestartableGiThread(target=button.current.check_button).start(intervals.button_poll_s))
             # Offline, telemetry only reads what the history keeps
             timers.append(StoppableRestartableGiThread(target=telemetry, args=(mqtt_client, modem, pijuice)).start(intervals.telemetry_s))
             # The bike battery: a read takes a few ms, so a timer on the main loop, not a worker.
@@ -162,6 +164,7 @@ def main():
         # The loop has stopped by now, so no timer fires on the closed PiJuice or bus in between.
         for timer in timers:
             timer.stop()
+        button.current = None  # its PiJuice is closed
 
         log.info("Stopping mqtt...")
         mqtt_stop(mqtt_client)

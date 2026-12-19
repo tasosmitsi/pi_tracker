@@ -7,7 +7,8 @@ fsync, rename), so a power cut while saving leaves either the old or the
 new state on disk, never half a file.
 
 States: 0 un-armed, 1 armed, 3 panic. Nothing sets panic yet and 2 is not
-assigned.
+assigned. While it's anything but un-armed (armed()), the saddle heater
+pauses, the thermistors aren't read and SW1 isn't polled.
 
 main.py loads the saved state at start-up into `current`. Other modules use
 `alarm.current`; don't use `from pi_tracker.alarm import current`, that copy
@@ -91,6 +92,11 @@ class AlarmState:
         except OSError as e:
             log.error("Can't save the alarm state to %s: %s. It only holds until the next restart.",
                       self.path, e)
+
+
+def armed():
+    """Whether the alarm is anything but un-armed: armed, or panic."""
+    return current is not None and current.state != DISARMED
 
 
 current = AlarmState()

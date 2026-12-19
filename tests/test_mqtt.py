@@ -6,7 +6,7 @@ import types
 import unittest
 from unittest import mock
 
-from pi_tracker import alarm, heater, history, settings
+from pi_tracker import alarm, button, heater, history, settings
 from pi_tracker.failure_log import FailureLog
 
 # pi_tracker/net/mqtt.py needs paho-mqtt.
@@ -79,15 +79,17 @@ class MqttTestCase(unittest.TestCase):
     def setUp(self):
         from pi_tracker.net import mqtt
         self.mqtt = mqtt
-        self.saved = settings.current, alarm.current, mqtt._connection, heater.current
+        self.saved = settings.current, alarm.current, mqtt._connection, heater.current, button.current, button._drop_asked
         settings.current = settings.Settings(mqtt=settings.MqttSettings(client_id='bike1', qos=0))
         alarm.current = alarm.AlarmState()
         heater.current = None
+        button.current = None
         mqtt._connection = FailureLog('MQTT connect', mqtt.log)
         self.client = FakeClient()
 
     def tearDown(self):
-        settings.current, alarm.current, self.mqtt._connection, heater.current = self.saved
+        (settings.current, alarm.current, self.mqtt._connection, heater.current, button.current,
+         button._drop_asked) = self.saved
 
 
 class TopicsFollowTheSettingsTest(MqttTestCase):
@@ -195,10 +197,25 @@ class HeaterCommandsTest(MqttTestCase):
         self.assertEqual(self.published_states(), ['{"relay": 0, "fet": 0, "thermostat": 1, "paused": 1}'])
         self.assertEqual(self.client.published[-1], ('bike1/errors', '', 0, False))
 
-    def test_alarm_commands_leave_the_heater_alone(self):
+    def test_arming_pauses_the_heater_and_disarming_carries_heater_on_on(self):
+        heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
+        self.send('heater_on')
+        self.send('arm_alarm')
+        self.send('disarm_alarm')
+        self.assertEqual(self.published_states(), [
+            '{"relay": 1, "fet": 0, "thermostat": 1, "paused": 0}', '{"relay": 0, "fet": 0, "thermostat": 1, "paused": 1}',
+            '{"relay": 1, "fet": 0, "thermostat": 1, "paused": 0}'])
+
+    def test_while_armed_switching_on_by_hand_is_refused(self):
         heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
         self.send('arm_alarm')
-        self.assertEqual(self.published_states(), ['{"relay": 0, "fet": 0, "thermostat": 0, "paused": 0}'])  # only reported
+        del self.client.published[:]
+        with self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
+            self.send('heater_relay_on')
+        self.assertEqual(heater.current.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 1})
+        self.assertEqual(len(self.client.published), 1)
+        self.assertEqual(self.client.published[0][0], 'bike1/errors')
+        self.assertIn('the alarm is armed', self.client.published[0][1])
 
 
 class CommandDispatchTest(MqttTestCase):

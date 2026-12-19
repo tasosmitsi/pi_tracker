@@ -35,7 +35,7 @@ class SensorLoop:
     `on_thermistors(readings)`, if given, gets every ADC read's thermistors: channel -> °C,
     or None when open or shorted (the saddle heater's thermostat uses them).
     `thermistors_paused()`, if given, is asked every round: while it's True the ADC isn't read
-    (the bike battery is off, so the heater can't use them).
+    (the heater, which uses them, is paused: the bike battery is off, or the alarm armed).
     """
 
     def __init__(self, adc, publish, publish_every_s, on_round=None, on_thermistors=None, thermistors_paused=None):

@@ -62,7 +62,8 @@ class BikePower:
         self._pending = None
         self.on = reading
         if reading:
-            log.info("Bike battery on at %.1f V: the saddle heater and the thermistors carry on", voltage_v)
+            log.info("Bike battery on at %.1f V: the saddle heater and the thermistors carry on, unless the alarm "
+                     "is armed", voltage_v)
         else:
             log.info("Bike battery off at %.1f V: the saddle heater pauses, the thermistors aren't read, "
                      "and the battery's reading goes out every %g s", voltage_v, self._post_while_off_s)

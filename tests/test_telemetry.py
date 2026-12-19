@@ -346,3 +346,25 @@ class FieldsTest(unittest.TestCase):
                     + ['bike_battery.' + key for key in INA228(FakeINA228(), 0x45, sleep=lambda s: None).read_data()]
                     + [f'thermistor.AIN{n}.{key}' for n in range(4) for key in ('temperature_c', 'voltage_v', 'resistance_ohm')])
         self.assertEqual(sorted(produced), sorted(self.telemetry.FIELDS))
+
+
+@unittest.skipUnless(HAVE_PAHO, 'paho-mqtt is not installed')
+class PiJuiceUsedTest(unittest.TestCase):
+    """Telemetry's PiJuice reads count for the button: armed, it reads the PiJuice only when nothing else has."""
+
+    def setUp(self):
+        from pi_tracker import button, telemetry
+        self.telemetry = telemetry
+        self.addCleanup(setattr, button, 'current', button.current)
+        self.used = []
+        button.current = types.SimpleNamespace(used=lambda: self.used.append(True))
+
+    def test_a_read_the_pijuice_answered_counts(self):
+        self.telemetry.get_power_management_stats_sync(FakePiJuice(), ('battery_current',))
+        self.assertEqual(self.used, [True])
+
+    def test_one_it_didnt_answer_doesnt(self):
+        pijuice = FakePiJuice()
+        pijuice.status.GetBatteryCurrent = lambda: {'error': 'COMMUNICATION_ERROR'}
+        self.telemetry.get_power_management_stats_sync(pijuice, ('battery_current',))
+        self.assertEqual(self.used, [])

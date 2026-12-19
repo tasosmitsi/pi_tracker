@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from pi_tracker import heater
+from pi_tracker import alarm, heater
 
 # SaddleHeater.open() makes gpiozero devices; the rest is tested with fakes.
 HAVE_GPIOZERO = importlib.util.find_spec('gpiozero') is not None
@@ -280,7 +280,7 @@ class PauseTest(unittest.TestCase):
         self.heater.pause()
         del self.calls[:]
         for switch in (self.heater.switch_relay, self.heater.switch_fet):
-            with self.assertRaises(heater.BikeBatteryOff):
+            with self.assertRaises(heater.Paused):
                 switch(True)
         self.assertEqual(self.calls, [])
         self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 1, 'paused': 1})  # heater_on kept
@@ -323,6 +323,157 @@ class PauseTest(unittest.TestCase):
         self.heater.pause()
         self.heater.resume()
         self.assertEqual(self.calls, [])
+
+
+class AlarmPauseTest(unittest.TestCase):
+    """The alarm is armed and disarmed: follow_alarm(), and tick() as a fallback."""
+
+    def setUp(self):
+        self.calls = []
+        self.relay = FakeOutput('relay', self.calls)
+        self.fet = FakeOutput('fet', self.calls)
+        self.clock = FakeClock()
+        self.armed = False
+        self.heater = heater.SaddleHeater(self.relay, self.fet, clock=self.clock, armed=lambda: self.armed)
+
+    def step(self, **readings):
+        self.heater.update_readings(readings)
+        return self.heater.tick()
+
+    def arm(self, armed=True):
+        self.armed = armed
+        self.heater.follow_alarm()
+
+    def test_arming_switches_the_fet_then_the_relay_off_and_keeps_heater_on(self):
+        self.heater.thermostat_on()
+        self.step(AIN3=40.0)
+        self.assertEqual((self.relay.value, self.fet.value), (1, 1))
+        del self.calls[:]
+        with self.assertLogs('pi_tracker.heater', 'INFO') as logs:
+            self.arm()
+        self.assertEqual(self.calls, ['fet off', 'relay off'])
+        self.assertIn('paused while the alarm is armed', logs.output[-1])
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 1, 'paused': 1})
+
+    def test_disarming_carries_heater_on_on_once_fresh_readings_come(self):
+        self.heater.thermostat_on()
+        self.arm()
+        self.clock.now += 600
+        del self.calls[:]
+        with self.assertLogs('pi_tracker.heater', 'INFO') as logs:
+            self.arm(False)
+        self.assertIn('the alarm is disarmed, no longer paused', logs.output[-1])
+        self.assertEqual(self.calls, ['relay on'])
+        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 1, 'paused': 0})
+        self.clock.now += 1
+        self.assertIsNone(self.heater.tick())  # waits for the sensor loop, without a report
+        self.assertIsNone(self.step(AIN3=40.0))
+        self.assertEqual(self.fet.value, 1)
+
+    def test_while_armed_the_thermostat_switches_nothing(self):
+        self.heater.thermostat_on()
+        self.arm()
+        del self.calls[:]
+        self.assertIsNone(self.step(AIN3=40.0))
+        self.assertEqual(self.calls, [])
+
+    def test_tick_follows_the_alarm_too(self):
+        # Should the alarm change without follow_alarm(), the thermostat catches it within a tick
+        self.heater.thermostat_on()
+        self.step(AIN3=40.0)
+        self.armed = True
+        del self.calls[:]
+        with self.assertLogs('pi_tracker.heater', 'INFO'):
+            self.assertIsNone(self.step(AIN3=40.0))
+        self.assertEqual(self.calls, ['fet off', 'relay off'])
+        self.armed = False
+        with self.assertLogs('pi_tracker.heater', 'INFO') as logs:
+            self.heater.tick()
+        self.assertIn('no longer paused', logs.output[0])
+        self.assertEqual(self.relay.value, 1)
+
+    def test_heater_on_while_armed_waits_for_the_disarm(self):
+        self.arm()
+        del self.calls[:]
+        self.heater.thermostat_on()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 1, 'paused': 1})
+        self.arm(False)
+        self.assertEqual(self.calls, ['relay on'])
+
+    def test_switching_on_by_hand_is_refused_while_armed(self):
+        self.arm()
+        for switch in (self.heater.switch_relay, self.heater.switch_fet):
+            with self.assertRaisesRegex(heater.Paused, r"^the alarm is armed, so nothing is switched on by hand\. "
+                                        r"heater_on works: it starts once the alarm is disarmed$"):
+                switch(True)
+        self.heater.switch_relay(False)  # off works
+
+    def test_both_pauses_must_end_before_it_carries_on(self):
+        self.heater.thermostat_on()
+        self.heater.pause()  # the bike battery is off
+        self.arm()
+        with self.assertRaisesRegex(heater.Paused, r"^the bike battery is off and the alarm is armed, .* starts once "
+                                    r"the bike battery is back and the alarm is disarmed$"):
+            self.heater.switch_relay(True)
+        del self.calls[:]
+        with self.assertLogs('pi_tracker.heater', 'INFO') as logs:
+            self.arm(False)
+        self.assertIn('still paused while the bike battery is off', logs.output[-1])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.heater.paused_while(), 'the bike battery is off')
+        self.heater.resume()
+        self.assertEqual(self.calls, ['relay on'])
+        self.assertIsNone(self.heater.paused_while())
+
+    def test_the_bike_battery_back_while_armed_changes_nothing(self):
+        self.heater.thermostat_on()
+        self.arm()
+        self.heater.pause()
+        del self.calls[:]
+        self.heater.resume()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.heater.paused_while(), 'the alarm is armed')
+        self.arm(False)
+        self.assertEqual(self.calls, ['relay on'])
+
+    def test_made_while_armed_it_starts_paused(self):
+        self.armed = True
+        saddle = heater.SaddleHeater(self.relay, self.fet, clock=self.clock, armed=lambda: self.armed)
+        self.assertEqual(saddle.state()['paused'], 1)
+        saddle.thermostat_on()
+        self.assertEqual(self.calls, [])
+
+    def test_restored_while_armed_it_waits_for_the_disarm(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = os.path.join(directory.name, heater.FILE_NAME)
+        heater.SaddleHeater(FakeOutput('r', []), FakeOutput('f', []), path=path, armed=lambda: False).thermostat_on()
+        self.armed = True
+        saddle = heater.SaddleHeater(self.relay, self.fet, clock=self.clock, path=path, armed=lambda: self.armed)
+        with self.assertLogs('pi_tracker.heater', 'INFO') as logs:
+            saddle.restore()
+        self.assertEqual(self.calls, [])
+        self.assertIn('from before the restart, once the alarm is disarmed', logs.output[-1])
+        self.armed = False
+        saddle.follow_alarm()
+        self.assertEqual(self.calls, ['relay on'])
+
+    def test_once_closed_follow_alarm_does_nothing(self):
+        self.heater.thermostat_on()
+        self.heater.close()
+        del self.calls[:]
+        self.arm()
+        self.arm(False)
+        self.assertEqual(self.calls, [])
+
+    def test_by_default_it_follows_the_alarm_module(self):
+        self.addCleanup(setattr, alarm, 'current', alarm.current)
+        alarm.current = alarm.AlarmState()
+        saddle = heater.SaddleHeater(self.relay, self.fet)
+        alarm.current.arm()
+        saddle.follow_alarm()
+        self.assertEqual(saddle.state()['paused'], 1)
 
 
 class SavedStateTest(unittest.TestCase):

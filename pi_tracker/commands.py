@@ -37,7 +37,7 @@ def _heater(switch, on):
     def run(mqtt_client):
         try:
             found = switch(on)
-        except heater.BikeBatteryOff as e:
+        except heater.Paused as e:
             raise CommandError(str(e)) from e
         if not found:
             raise CommandError("there's no saddle heater (its pins couldn't be claimed at start-up).")

@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import threading
+import types
 import unittest
 from unittest import mock
 
@@ -97,6 +98,19 @@ class AlarmStateTest(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual(self.saved()['alarm_state'], state.state)
+
+
+class ArmedTest(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(setattr, alarm, 'current', alarm.current)
+
+    def test_armed_is_anything_but_disarmed(self):
+        for state, armed in ((alarm.DISARMED, False), (alarm.ARMED, True), (alarm.PANIC, True)):
+            with self.subTest(state=state):
+                alarm.current = types.SimpleNamespace(state=state)
+                self.assertIs(alarm.armed(), armed)
+        alarm.current = None
+        self.assertFalse(alarm.armed())
 
 
 if __name__ == '__main__':

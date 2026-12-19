@@ -1,7 +1,7 @@
 import json
 import logging
 
-from pi_tracker import alarm, bike_power, heater, history
+from pi_tracker import alarm, bike_power, button, heater, history
 from pi_tracker.failure_log import FailureLog
 from pi_tracker.net.modem import get_modem_stats_sync
 from pi_tracker.net.mqtt import post_message
@@ -115,8 +115,10 @@ def _this_round(names):
 
 def get_power_management_stats_sync(pijuice, keys=tuple(POWER_MANAGEMENT)):
     """The PiJuice's `keys` (all of telemetry/power_management by default): each its value, or its error."""
-    return {key: check_if_power_management_error_exist(getattr(pijuice.status, POWER_MANAGEMENT[key])())
-            for key in keys}
+    replies = {key: getattr(pijuice.status, POWER_MANAGEMENT[key])() for key in keys}
+    if any(reply.get('error') == 'NO_ERROR' for reply in replies.values()):
+        button.pijuice_used()  # see pi_tracker/button.py: while armed it reads the PiJuice only if nothing else has
+    return {key: check_if_power_management_error_exist(reply) for key, reply in replies.items()}
 
 def read_fields(names, modem_watcher, pijuice):
     """This round's values of `names` (a telemetry round's FIELDS), each read once: None for what couldn't be

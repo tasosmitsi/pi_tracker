@@ -5,8 +5,9 @@ commands, or by the thermostat: heater_on switches the relay on and lets tick()
 switch the FET to hold the hottest thermistor at the setpoint, and heater_off
 switches both off again.
 
-It runs off the bike battery: while that's off, pause() keeps both off and
-refuses to switch them on by hand, and heater_on waits for resume().
+It runs off the bike battery, so it pauses while that's off (pause() and
+resume()), and also while the alarm is armed (follow_alarm()): both stay off,
+switching on by hand is refused, and heater_on waits until neither holds.
 
 Whether heater_on is on is saved in heater.json, next to alarm.json, and
 restore() carries it on after a restart, unless a command came in first.
@@ -22,6 +23,7 @@ import logging
 import threading
 import time
 
+from pi_tracker import alarm
 from pi_tracker.state_file import write_atomically
 
 log = logging.getLogger(__name__)
@@ -35,8 +37,17 @@ FILE_NAME = 'heater.json'  # in state.directory
 current = None  # the SaddleHeater, or None while there's none
 
 
-class BikeBatteryOff(Exception):
-    """Switching on refused: the bike battery is off."""
+# Why it's paused: for each reason, what holds it and what ends it, as the log and the errors put them
+_BIKE_BATTERY = 'bike_battery'
+_ALARM = 'alarm'
+_PAUSES = {
+    _BIKE_BATTERY: ("the bike battery is off", "the bike battery is back"),
+    _ALARM: ("the alarm is armed", "the alarm is disarmed"),
+}
+
+
+class Paused(Exception):
+    """Switching on by hand refused: the heater is paused."""
 
 
 class SaddleHeater:
@@ -48,7 +59,8 @@ class SaddleHeater:
     cutoff_c switches both off. Switching by hand isn't kept across a pause.
     """
 
-    def __init__(self, relay, fet, setpoint_c=45.0, hysteresis_c=1.0, cutoff_c=55.0, clock=time.monotonic, path=None):
+    def __init__(self, relay, fet, setpoint_c=45.0, hysteresis_c=1.0, cutoff_c=55.0, clock=time.monotonic, path=None,
+                 armed=alarm.armed):
         self._relay = relay
         self._fet = fet
         self._setpoint_c = setpoint_c
@@ -59,8 +71,9 @@ class SaddleHeater:
         self._saved = _saved_thermostat(path) if path is not None else False  # what heater.json holds
         self._lock = threading.Lock()
         self._thermostat = False
-        self._paused = False     # the bike battery is off
-        self._resumed_at = None  # self._clock() at the last resume() or restore()
+        self._armed = armed      # armed(): whether the alarm is armed
+        self._paused = {_ALARM} if armed() else set()  # why it's paused: _BIKE_BATTERY, _ALARM
+        self._resumed_at = None  # self._clock() when the last pause ended, or at restore()
         self._closed = False
         self._readings = {}      # the newest: channel -> °C, or None when open or shorted
         self._read_at = None     # self._clock() when they came
@@ -79,10 +92,10 @@ class SaddleHeater:
             raise
 
     def switch_relay(self, on):
-        """By hand: ends the thermostat. Off switches the FET off first. On raises BikeBatteryOff while paused."""
+        """By hand: ends the thermostat. Off switches the FET off first. On raises Paused while paused."""
         with self._lock:
             if on:
-                self._check_powered()
+                self._check_not_paused()
             self._end_thermostat()
             if on:
                 self._relay.on()
@@ -90,10 +103,10 @@ class SaddleHeater:
                 self._off()
 
     def switch_fet(self, on):
-        """By hand: ends the thermostat. On raises BikeBatteryOff while paused."""
+        """By hand: ends the thermostat. On raises Paused while paused."""
         with self._lock:
             if on:
-                self._check_powered()
+                self._check_not_paused()
             self._end_thermostat()
             if on:
                 self._fet.on()
@@ -101,7 +114,7 @@ class SaddleHeater:
                 self._fet.off()
 
     def thermostat_on(self):
-        """heater_on: the relay on, and tick() switches the FET from then on. While paused, from resume() on."""
+        """heater_on: the relay on, and tick() switches the FET from then on. While paused, once the pause ends."""
         with self._lock:
             self._problem = None
             if not self._paused:
@@ -124,28 +137,24 @@ class SaddleHeater:
                 self._relay.on()
             self._thermostat = True           # as saved, so not written again
             self._resumed_at = self._clock()  # the sensor loop hasn't read the thermistors yet
-            paused = self._paused
-        log.info("Saddle heater: heater_on carries on from before the restart%s",
-                 ", once the bike battery is back" if paused else "")
+            until = self._until()
+        log.info("Saddle heater: heater_on carries on from before the restart%s", ", once " + until if until else "")
 
     def pause(self):
         """The bike battery is off: the FET, then the relay, off. heater_on stays on, for resume()."""
         with self._lock:
-            if self._closed:
-                return
-            self._paused = True
-            self._problem = None
-            self._off()
+            self._set_paused(_BIKE_BATTERY, True)
 
     def resume(self):
-        """The bike battery is back: after heater_on, the relay on again, and the FET waits for fresh readings."""
+        """The bike battery is back: unless the alarm is armed, after heater_on the relay goes on again, and the FET
+        waits for fresh readings."""
         with self._lock:
-            if self._closed or not self._paused:
-                return
-            self._paused = False
-            self._resumed_at = self._clock()
-            if self._thermostat:
-                self._relay.on()
+            self._set_paused(_BIKE_BATTERY, False)
+
+    def follow_alarm(self):
+        """After the alarm changed: paused while it's armed, as while the bike battery is off. tick() does it too."""
+        with self._lock:
+            self._follow_alarm()
 
     def update_readings(self, readings):
         """The sensor loop's newest thermistor readings: channel -> °C, or None when open or shorted."""
@@ -158,8 +167,9 @@ class SaddleHeater:
         with self._lock:
             if self._closed:
                 return None
+            self._follow_alarm()  # in case it changed without follow_alarm()
             if self._paused:
-                if self._relay.value or self._fet.value:  # pause() failed to switch one off: again
+                if self._relay.value or self._fet.value:  # a pause failed to switch one off: again
                     self._off()
                 return None
             fresh = self._read_at is not None and self._clock() - self._read_at <= STALE_S
@@ -202,7 +212,12 @@ class SaddleHeater:
         """{'relay', 'fet', 'thermostat', 'paused'}, each 0 or 1. The relay and FET are read back from the pins."""
         with self._lock:
             return {'relay': self._relay.value, 'fet': self._fet.value, 'thermostat': int(self._thermostat),
-                    'paused': int(self._paused)}
+                    'paused': int(bool(self._paused))}
+
+    def paused_while(self):
+        """Why it's paused, as in 'the alarm is armed'; None while it isn't."""
+        with self._lock:
+            return self._why()
 
     def close(self):
         """Both off, then the pins are let go. Commands fail from then on, and tick() does nothing."""
@@ -230,10 +245,42 @@ class SaddleHeater:
         except OSError as e:
             log.error("Can't save the heater state to %s: %s. It only holds until the next restart.", self._path, e)
 
-    def _check_powered(self):
+    def _check_not_paused(self):
         if self._paused:
-            raise BikeBatteryOff("the bike battery is off, so nothing is switched on by hand. "
-                                 "heater_on works: it starts once the battery is back")
+            raise Paused(f"{self._why()}, so nothing is switched on by hand. heater_on works: it starts once "
+                         f"{self._until()}")
+
+    def _follow_alarm(self):
+        armed = bool(self._armed())
+        if not self._set_paused(_ALARM, armed):
+            return
+        if armed:
+            log.info("Saddle heater paused while the alarm is armed")
+        else:
+            log.info("Saddle heater: the alarm is disarmed, %s",
+                     "still paused while " + self._why() if self._paused else "no longer paused")
+
+    def _set_paused(self, reason, on):
+        """Starts or ends one reason to pause. Returns True if that changed anything."""
+        if self._closed or (reason in self._paused) == on:
+            return False
+        if on:
+            self._paused.add(reason)
+            self._problem = None
+            self._off()
+        else:
+            self._paused.discard(reason)
+            if not self._paused:
+                self._resumed_at = self._clock()
+                if self._thermostat:
+                    self._relay.on()
+        return True
+
+    def _why(self):
+        return ' and '.join(_PAUSES[reason][0] for reason in _PAUSES if reason in self._paused) or None
+
+    def _until(self):
+        return ' and '.join(_PAUSES[reason][1] for reason in _PAUSES if reason in self._paused) or None
 
     def _end_thermostat(self):
         # A command by hand takes over: the FET goes off, in case the thermostat had it on

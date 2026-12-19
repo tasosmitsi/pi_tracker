@@ -52,6 +52,12 @@ in this table (a test checks that the two match).
 
 - The new state goes out at once and with every telemetry round, on
   `telemetry/alarm_state` and `telemetry/heater` (`{"relay": 1, "fet": 0, "thermostat": 1, "paused": 0}`).
+- SW1 is read every `intervals.button_poll_s` (2 s) while the alarm is
+  disarmed, and not while it's armed: a press then does nothing, and
+  `disarm_alarm` drops it, so it doesn't arm the alarm again afterwards.
+  Armed, the PiJuice is still read at least every 10 s (by telemetry, or else
+  by the button's timer): a PiJuice that hasn't heard from the Pi for 15 s can
+  power-cycle it.
 - The thermostat looks once a second (`intervals.thermostat_s`). It switches the
   MOSFET off once the hottest thermistor reaches `heater.setpoint_c` (45 °C), and
   on again `heater.hysteresis_c` (1 °C) below that. Every input in `CHANNELS`
@@ -75,6 +81,10 @@ in this table (a test checks that the two match).
   switching on by hand is refused until then. While it's off, the thermistors
   aren't read, `telemetry/heater` and `telemetry/thermistor/*` stay quiet, and
   `telemetry/bike_battery` goes out every `bike_battery.post_while_off_s` (5 minutes).
+- While the alarm is armed (or in panic) the heater pauses the same way
+  (`"paused": 1`, switching on by hand refused), with the bike battery on or
+  off, and the thermistors aren't read. `heater_on` is kept and carries on at
+  `disarm_alarm`, or, with the bike battery off too, once that's back.
 - A heater command published with retain on works once, when it arrives. The
   copy the broker keeps, and hands out again on every reconnect, is ignored.
 - A command sent while the tracker is offline still arrives when it reconnects,
@@ -84,7 +94,8 @@ in this table (a test checks that the two match).
 Telemetry kept with its time, each field as it goes out (or would, while
 offline): the bike battery's every second and the rest every 5 seconds; while
 the bike battery is off, its own every 5 minutes and the heater's and the
-thermistors' not at all. It comes in two parts, each with fields of its own
+thermistors' not at all; while the alarm is armed, the thermistors' not at
+all. It comes in two parts, each with fields of its own
 (config.yml):
 
     history:                     # saved to disk
@@ -213,7 +224,7 @@ aren't installed.
       actions.py         what the commands do: arm and disarm, switch the heater
       commands.py        every command: its name, what it runs, its arguments
       heater.py          the saddle heater: relay and FET on the Sense HAT's P1 and P0, and its thermostat
-      button.py          PiJuice SW1: a single press arms
+      button.py          PiJuice SW1: a single press arms; read only while disarmed
       telemetry.py       the telemetry callbacks and the stats they publish
       history.py         telemetry kept as it goes out: saved to a file a day, and in memory while offline
       system_state.py    the tracker's state: alarm, link, bike battery
