@@ -7,7 +7,7 @@ HAVE_GI = importlib.util.find_spec('gi') is not None
 
 
 def events(SW2):
-    return {'data': {'SW2': SW2, 'SW2': 'NO_EVENT', 'SW3': 'NO_EVENT'}, 'error': 'NO_ERROR'}
+    return {'data': {'SW1': 'NO_EVENT', 'SW2': SW2, 'SW3': 'NO_EVENT'}, 'error': 'NO_ERROR'}
 
 
 BUS_ERROR = {'error': 'COMMUNICATION_ERROR'}
