@@ -1,0 +1,24 @@
+# The bike's PiVPN client config, changed for the bike. On the PiVPN box run
+# `pivpn add -n bike`, then copy ~/configs/bike.conf to deploy/wireguard/wg0.conf
+# (not in git: it holds the keys; chmod 600) and change it like this file.
+# deploy.sh installs it as /etc/wireguard/wg0.conf and starts the tunnel.
+
+[Interface]
+PrivateKey = <from bike.conf>
+# Only the IPv4 address: the box doesn't let IPv6 through from the bike
+Address = 10.6.0.5/24
+# No DNS line: DNS stays with the carrier, outside the tunnel
+# LTE paths are often smaller than the 1420 WireGuard assumes
+MTU = 1280
+
+[Peer]
+PublicKey = <from bike.conf>
+PresharedKey = <from bike.conf>
+# Your DDNS name, not your IP address
+Endpoint = <your DDNS name>:51820
+# Only the VPN subnet and the allowed home addresses go into the tunnel. The
+# internet, NTP and DNS go straight out, or after a reboot with the clock
+# behind (findings F26) the tunnel would never come up
+AllowedIPs = 10.6.0.0/24, 192.168.178.203/32
+# Keeps the carrier's NAT open, so you can reach the bike
+PersistentKeepalive = 25

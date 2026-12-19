@@ -2,7 +2,7 @@
 
 PI_USER=""
 PI_HOST=""
-DEST_DIR=""
+DEST_DIR=""             # /data/pi_tracker with the overlay on
 SRC_DIR="./"
 QUIET_S=0.5   # a burst of changes is over once nothing has changed for this long
 
@@ -10,9 +10,12 @@ QUIET_S=0.5   # a burst of changes is over once nothing has changed for this lon
 GREEN='\033[0;32m'
 NC='\033[0m'  # No Color
 
+# Copies the repo to the Pi, then installs what changed in deploy/ there.
+# deploy.sh needs sudo without a password on the Pi.
 sync_to_pi() {
     #rsync -avz --delete --exclude ".venv" --exclude="**/__pycache__" --exclude ".lgd-nfy0" "$@" "$SRC_DIR" "$PI_USER@$PI_HOST:$DEST_DIR"
     rsync -avz --delete --exclude ".venv" --exclude="**/__pycache__" --exclude ".lgd-nfy0" --exclude "logs/" "$@" "$SRC_DIR" "$PI_USER@$PI_HOST:$DEST_DIR"
+    ssh "$PI_USER@$PI_HOST" "sh $DEST_DIR/deploy/deploy.sh"
 }
 
 # Initial sync

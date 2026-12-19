@@ -16,12 +16,12 @@ run by hand it's printed as well. The file rotates at 1 MB and keeps 5 old ones
 (`--exclude 'logs/'`), or its `--delete` removes the Pi's logs.
 
 ## Run as a service
-`deploy/pi-tracker@.service` starts the tracker at boot, as your user, from
-`~/pi_tracker` with the venv in `~/pi_tracker/.venv`. It restarts the tracker
-when it fails or hangs:
+`deploy/pi-tracker/pi-tracker@.service` starts the tracker at boot, as your
+user, from `~/pi_tracker` with the venv in `~/pi_tracker/.venv`. It restarts the
+tracker when it fails or hangs. `deploy/deploy.sh` installs it (see Deploy);
+enabling it is up to you:
 
-    sudo cp deploy/pi-tracker@.service /etc/systemd/system/
-    sudo systemctl daemon-reload
+    sh deploy/deploy.sh
     sudo systemctl enable --now pi-tracker@$USER
 
 - Log: `tail -f ~/pi_tracker/logs/pi_tracker.log`. systemd's own lines (starts, restarts,
@@ -33,6 +33,35 @@ when it fails or hangs:
 - pip packages are in `requirements.txt`. PyGObject, libmm-glib
   (`gir1.2-modemmanager-1.0`), the PiJuice software and lgpio come from apt, so
   make the venv with `--system-site-packages`.
+
+## Deploy
+`deploy/deploy.sh`, run on the Pi, installs the system files in `deploy/`, only
+those that changed, and installs `wireguard-tools` and `nftables` if they're missing:
+
+| From `deploy/` | To | Then |
+|---|---|---|
+| `pi-tracker/pi-tracker@.service` | `/etc/systemd/system/` | not enabled: that's yours |
+| `ssh-firewall/ssh-firewall.nft`, `.service` | `/etc/`, `/etc/systemd/system/` | enabled and loaded |
+| `wireguard/wg0.conf` (yours, not in git) | `/etc/wireguard/` | the tunnel home, enabled and started |
+| `wireguard/wg-home-check`, `.service`, `.timer` | `/usr/local/sbin/`, `/etc/systemd/system/` | the timer, enabled with the tunnel |
+
+- autosync runs it after every sync (`autosync.sh.example`). That needs sudo
+  without a password on the Pi; `sh deploy/deploy.sh` by hand asks sudo itself.
+- With the overlay file system on, it installs nothing, since it wouldn't
+  survive a reboot, and lists what's out of date instead. To install for good:
+  overlay off, reboot, sync, overlay back on.
+- To try it first, with the overlay on: `sh deploy/deploy.sh --try` installs
+  into RAM. Later syncs keep the trial going, and the next reboot undoes all of
+  it. On the PiVPN box, `install.sh --try` only loads the rules, until the box reboots.
+- `wireguard/wg0.conf` holds the tunnel's keys, so it's in `.gitignore`. Make it
+  from `wireguard/wg0.conf.example` and `chmod 600` it; autosync copies it like `certs/`.
+- The SSH firewall lets new SSH connections in only through the tunnel (`wg0`)
+  or Wi-Fi (`wlan0`). `deploy.sh` doesn't install it while your session comes
+  in another way.
+- `deploy/pivpn-box/` is for the PiVPN box at home, not the Pi: the rules that
+  limit what the bike may reach there. Install them on the box with
+
+      rsync -a deploy/pivpn-box/ <box>:pivpn-box/ && ssh -t <box> sudo sh pivpn-box/install.sh
 
 ## Test
 From the repo root, on the laptop or the Pi:
@@ -48,7 +77,11 @@ aren't installed.
     requirements.txt     pip packages for the venv
     logs/                pi_tracker.log and its rotated copies (not in git)
     deploy/
-      pi-tracker@.service  the systemd service
+      deploy.sh          installs the Pi's system files below; autosync runs it
+      pi-tracker/        the systemd service
+      ssh-firewall/      SSH only through the tunnel or Wi-Fi
+      wireguard/         the tunnel home: wg0.conf.example, and the timer that keeps it up
+      pivpn-box/         for the PiVPN box: what the bike may reach at home
     pi_tracker/
       alarm.py           alarm state, saved to alarm.json on every change
       actions.py         arm_alarm / disarm_alarm

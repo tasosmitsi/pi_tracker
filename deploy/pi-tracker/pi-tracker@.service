@@ -1,5 +1,6 @@
 # pi_tracker as a systemd service, run as your user from ~/pi_tracker.
-# The part after @ is the user. Install: see "Run as a service" in README.md.
+# The part after @ is the user. deploy/deploy.sh installs it; enabling it is
+# yours (README.md, "Run as a service"):
 #   sudo systemctl enable --now pi-tracker@$USER
 
 [Unit]

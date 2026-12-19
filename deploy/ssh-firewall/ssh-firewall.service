@@ -1,0 +1,19 @@
+[Unit]
+Description=SSH only through the WireGuard tunnel or Wi-Fi
+# Early, before the network comes up, as nftables.service does
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+# After nftables.service, whose "flush ruleset" would remove this table
+After=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/ssh-firewall.nft
+ExecReload=/usr/sbin/nft -f /etc/ssh-firewall.nft
+ExecStop=/usr/sbin/nft delete table inet ssh_firewall
+
+[Install]
+WantedBy=sysinit.target

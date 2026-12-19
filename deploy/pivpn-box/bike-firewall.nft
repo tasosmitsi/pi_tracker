@@ -1,0 +1,39 @@
+#!/usr/sbin/nft -f
+# Limits the bike's PiVPN client: at home it may open connections only to the
+# addresses and ports in allowed_tcp. Replies on connections opened to the
+# bike (your SSH) still pass. Other VPN clients aren't affected.
+define BIKE = 10.6.0.5          # Address line of the bike's client config
+
+# Makes reloading this file replace the table instead of failing
+table inet bike
+delete table inet bike
+
+table inet bike {
+    # What the bike may reach at home, as address . port. More entries go
+    # comma-separated: { 192.168.178.203 . 4433, 192.168.178.20 . 8080 }
+    set allowed_tcp {
+        type ipv4_addr . inet_service
+        elements = { 192.168.178.203 . 4433 }   # MQTT: nginx in front of mosquitto
+    }
+
+    chain from_bike {
+        ct state established,related accept
+        ip daddr . tcp dport @allowed_tcp accept
+        # Internet through your home: blocked, since the bike goes straight out
+        # over LTE. To allow it, uncomment the next line.
+        # ip daddr != { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4 } accept
+        counter drop
+    }
+
+    # Connections to this box itself
+    chain input {
+        type filter hook input priority filter; policy accept;
+        ip saddr $BIKE jump from_bike
+    }
+
+    # Connections through it: the LAN, other VPN clients, the internet
+    chain forward {
+        type filter hook forward priority filter; policy accept;
+        ip saddr $BIKE jump from_bike
+    }
+}

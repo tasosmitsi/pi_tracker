@@ -1,0 +1,16 @@
+#!/usr/sbin/nft -f
+# New SSH connections to the Pi only through the tunnel home or Wi-Fi, never
+# from the LTE side, where some mobile plans give the Pi a public address.
+# Connections already open are left alone. deploy.sh won't install this while
+# your session comes in through an interface it doesn't list.
+
+# Makes reloading this file replace the table instead of failing
+table inet ssh_firewall
+delete table inet ssh_firewall
+
+table inet ssh_firewall {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        tcp dport 22 ct state new iifname != { "wg0", "wlan0", "lo" } drop
+    }
+}

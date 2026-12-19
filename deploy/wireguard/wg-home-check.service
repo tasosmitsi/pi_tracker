@@ -1,0 +1,6 @@
+[Unit]
+Description=Keep the WireGuard tunnel home up
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wg-home-check

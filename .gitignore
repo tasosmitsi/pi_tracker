@@ -4,3 +4,4 @@ certs
 autosync.sh
 patches
 logs/
+deploy/wireguard/wg0.conf

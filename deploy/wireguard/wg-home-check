@@ -1,0 +1,14 @@
+#!/bin/sh
+# Keeps the tunnel home up: starts wg0 if it failed at boot (no coverage, so
+# the endpoint didn't resolve), and looks the endpoint up again when the last
+# handshake is over 3 minutes old (your home IP changed).
+if ! ip link show wg0 >/dev/null 2>&1; then
+    systemctl restart wg-quick@wg0
+    exit 0
+fi
+set -- $(wg show wg0 latest-handshakes)     # the home peer's key, its last handshake
+peer=$1 last=${2:-0}
+endpoint=$(wg-quick strip wg0 | sed -n 's/^Endpoint *= *\([^ #]*\).*/\1/p')
+if [ $(( $(date +%s) - last )) -gt 180 ]; then
+    wg set wg0 peer "$peer" endpoint "$endpoint" || true
+fi
