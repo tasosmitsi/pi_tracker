@@ -43,5 +43,6 @@ def switch_heater_thermostat(on):
 
 def _log_heater():
     state = heater.current.state()
-    log.info("Saddle heater: relay %s, FET %s, thermostat %s",
-             *('on' if state[name] else 'off' for name in ('relay', 'fet', 'thermostat')))
+    log.info("Saddle heater: relay %s, FET %s, thermostat %s%s",
+             *('on' if state[name] else 'off' for name in ('relay', 'fet', 'thermostat')),
+             ", paused while the bike battery is off" if state['paused'] else "")

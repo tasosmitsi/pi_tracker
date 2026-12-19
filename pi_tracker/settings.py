@@ -62,12 +62,21 @@ class HeaterSettings:
 
 
 @dataclasses.dataclass(frozen=True)
+class BikeBatterySettings:
+    off_below_v: float = 20.0           # the bike battery counts as off below this...
+    on_from_v: float = 40.0             # ...and as on from this; a voltage in between changes nothing
+    settle_s: float = 3.0               # a change counts once the readings have agreed this long
+    post_while_off_s: int = 300         # while it's off, its reading goes out this often
+
+
+@dataclasses.dataclass(frozen=True)
 class Settings:
     mqtt: MqttSettings = dataclasses.field(default_factory=MqttSettings)
     intervals: IntervalSettings = dataclasses.field(default_factory=IntervalSettings)
     log: LogSettings = dataclasses.field(default_factory=LogSettings)
     state: StateSettings = dataclasses.field(default_factory=StateSettings)
     heater: HeaterSettings = dataclasses.field(default_factory=HeaterSettings)
+    bike_battery: BikeBatterySettings = dataclasses.field(default_factory=BikeBatterySettings)
 
 
 current = Settings()

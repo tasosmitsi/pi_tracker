@@ -5,6 +5,9 @@ commands, or by the thermostat: heater_on switches the relay on and lets tick()
 switch the FET to hold the hottest thermistor at the setpoint, and heater_off
 switches both off again.
 
+It runs off the bike battery: while that's off, pause() keeps both off and
+refuses to switch them on by hand, and heater_on waits for resume().
+
 Both are off from the start. The FET goes off before the relay opens, so the
 relay never breaks the heater's current. main.py sets `current`; use
 `heater.current`, as with alarm.current.
@@ -22,13 +25,17 @@ STALE_S = 5     # thermistor readings older than this don't count
 current = None  # the SaddleHeater, or None while there's none
 
 
+class BikeBatteryOff(Exception):
+    """Switching on refused: the bike battery is off."""
+
+
 class SaddleHeater:
     """The relay and the FET, as gpiozero output devices, and the thermostat. Thread-safe.
 
     The thermostat switches the FET off once the hottest thermistor reaches
     setpoint_c, and on again at hysteresis_c below it. Unless every thermistor
     has a fresh reading, it keeps the FET off. In any mode, a thermistor at
-    cutoff_c switches both off.
+    cutoff_c switches both off. Switching by hand isn't kept across a pause.
     """
 
     def __init__(self, relay, fet, setpoint_c=45.0, hysteresis_c=1.0, cutoff_c=55.0, clock=time.monotonic):
@@ -40,6 +47,8 @@ class SaddleHeater:
         self._clock = clock
         self._lock = threading.Lock()
         self._thermostat = False
+        self._paused = False     # the bike battery is off
+        self._resumed_at = None  # self._clock() at the last resume()
         self._closed = False
         self._readings = {}      # the newest: channel -> °C, or None when open or shorted
         self._read_at = None     # self._clock() when they came
@@ -58,8 +67,10 @@ class SaddleHeater:
             raise
 
     def switch_relay(self, on):
-        """By hand: ends the thermostat. Off switches the FET off first."""
+        """By hand: ends the thermostat. Off switches the FET off first. On raises BikeBatteryOff while paused."""
         with self._lock:
+            if on:
+                self._check_powered()
             self._end_thermostat()
             if on:
                 self._relay.on()
@@ -67,8 +78,10 @@ class SaddleHeater:
                 self._off()
 
     def switch_fet(self, on):
-        """By hand: ends the thermostat."""
+        """By hand: ends the thermostat. On raises BikeBatteryOff while paused."""
         with self._lock:
+            if on:
+                self._check_powered()
             self._end_thermostat()
             if on:
                 self._fet.on()
@@ -76,10 +89,11 @@ class SaddleHeater:
                 self._fet.off()
 
     def thermostat_on(self):
-        """heater_on: the relay on, and tick() switches the FET from then on."""
+        """heater_on: the relay on, and tick() switches the FET from then on. While paused, from resume() on."""
         with self._lock:
             self._problem = None
-            self._relay.on()
+            if not self._paused:
+                self._relay.on()
             self._thermostat = True
 
     def thermostat_off(self):
@@ -88,6 +102,25 @@ class SaddleHeater:
             self._problem = None
             self._thermostat = False
             self._off()
+
+    def pause(self):
+        """The bike battery is off: the FET, then the relay, off. heater_on stays on, for resume()."""
+        with self._lock:
+            if self._closed:
+                return
+            self._paused = True
+            self._problem = None
+            self._off()
+
+    def resume(self):
+        """The bike battery is back: after heater_on, the relay on again, and the FET waits for fresh readings."""
+        with self._lock:
+            if self._closed or not self._paused:
+                return
+            self._paused = False
+            self._resumed_at = self._clock()
+            if self._thermostat:
+                self._relay.on()
 
     def update_readings(self, readings):
         """The sensor loop's newest thermistor readings: channel -> °C, or None when open or shorted."""
@@ -99,6 +132,10 @@ class SaddleHeater:
         """One thermostat step, on a timer. Returns a problem to report, each one once, or None."""
         with self._lock:
             if self._closed:
+                return None
+            if self._paused:
+                if self._relay.value or self._fet.value:  # pause() failed to switch one off: again
+                    self._off()
                 return None
             fresh = self._read_at is not None and self._clock() - self._read_at <= STALE_S
             readings = self._readings if fresh else {}
@@ -114,6 +151,8 @@ class SaddleHeater:
                 return None
             if not readings:
                 self._fet.off()
+                if self._resumed_at is not None and self._clock() - self._resumed_at <= STALE_S:
+                    return None  # back from a pause: the sensor loop reads them again
                 return self._report('stale', "Saddle heater: no thermistor readings for %d s. FET off until they're back"
                                     % STALE_S)
             broken = sorted(set(readings) - set(valid))
@@ -135,9 +174,10 @@ class SaddleHeater:
             return None
 
     def state(self):
-        """{'relay': 0 or 1, 'fet': 0 or 1, 'thermostat': 0 or 1}. The relay and FET are read back from the pins."""
+        """{'relay', 'fet', 'thermostat', 'paused'}, each 0 or 1. The relay and FET are read back from the pins."""
         with self._lock:
-            return {'relay': self._relay.value, 'fet': self._fet.value, 'thermostat': int(self._thermostat)}
+            return {'relay': self._relay.value, 'fet': self._fet.value, 'thermostat': int(self._thermostat),
+                    'paused': int(self._paused)}
 
     def close(self):
         """Both off, then the pins are let go. Commands fail from then on, and tick() does nothing."""
@@ -149,6 +189,11 @@ class SaddleHeater:
             finally:
                 self._fet.close()
                 self._relay.close()
+
+    def _check_powered(self):
+        if self._paused:
+            raise BikeBatteryOff("the bike battery is off, so nothing is switched on by hand. "
+                                 "heater_on works: it starts once the battery is back")
 
     def _end_thermostat(self):
         # A command by hand takes over: the FET goes off, in case the thermostat had it on

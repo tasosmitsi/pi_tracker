@@ -6,7 +6,7 @@ import os
 import smbus2
 from pijuice import PiJuice
 
-from pi_tracker import alarm, heater, log_setup, settings, systemd
+from pi_tracker import alarm, bike_power, heater, log_setup, settings, systemd
 from pi_tracker.button import check_button
 from pi_tracker.net.modem import ModemWatcher
 from pi_tracker.net.mqtt import mqtt_ini, mqtt_stop, post_message
@@ -42,7 +42,8 @@ def sensor_worker(mqtt_client, watchdog, stop_event):
                                  publish=functools.partial(post_message, mqtt_client),
                                  publish_every_s=intervals.telemetry_s,
                                  on_round=watchdog.round_done if watchdog else None,
-                                 on_thermistors=heater.current.update_readings if heater.current else None)
+                                 on_thermistors=heater.current.update_readings if heater.current else None,
+                                 thermistors_paused=bike_power.is_off)
         sensor_loop.run(stop_event, intervals.sensor_loop_s)
 
 def main():
@@ -69,6 +70,12 @@ def main():
         log.info("Saddle heater ready, relay and FET off")
     except Exception:
         log.exception("Can't claim the saddle heater's pins, running without it")
+
+    # Whether the bike battery is on, from the INA228's voltage. While it's off, the heater
+    # pauses, the thermistors aren't read, and little goes out; see pi_tracker/bike_power.py
+    bike_cfg = settings.current.bike_battery
+    bike_power.current = bike_power.BikePower(bike_cfg.off_below_v, bike_cfg.on_from_v, bike_cfg.settle_s,
+                                              bike_cfg.post_while_off_s)
 
     # config.btn_state = {'data': {'SW1': 'NO_EVENT'}, 'error': 'NO_ERROR'}
 
@@ -116,7 +123,7 @@ def main():
             # The bike battery: a read takes a few ms, so a timer on the main loop, not a worker.
             # It's configured on its first read; until it answers, the timer logs and tries again.
             bike_battery = INA228(bike_battery_bus, INA228_I2C_ADDRESS)
-            timers.append(StoppableRestartableGiThread(target=post_bike_battery, args=(mqtt_client, bike_battery)).start(intervals.bike_battery_s))
+            timers.append(StoppableRestartableGiThread(target=post_bike_battery, args=(mqtt_client, bike_battery, bike_power.current)).start(intervals.bike_battery_s))
 
             # Run the GLib main loop, with the workers next to it. Ctrl+C and SIGTERM
             # (systemctl stop) stop them cleanly. If one fails, the others stop too and

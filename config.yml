@@ -35,3 +35,9 @@ heater:
   setpoint_c: 45               # heater_on holds the hottest thermistor here: the FET goes off at this...
   hysteresis_c: 1              # ...and on again this far below it
   cutoff_c: 55                 # however it was switched on, the heater goes off completely at this
+
+bike_battery:                  # the INA228's voltage says whether the bike battery is on
+  off_below_v: 20              # off below this: the heater pauses (heater_on is kept), and the thermistors aren't read...
+  on_from_v: 40                # ...on again from this; a voltage in between changes nothing
+  settle_s: 3                  # a change counts once the readings have agreed this long
+  post_while_off_s: 300        # while it's off, telemetry/bike_battery goes out this often; the heater and thermistors not at all

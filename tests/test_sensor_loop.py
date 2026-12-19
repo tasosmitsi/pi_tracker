@@ -96,6 +96,23 @@ class SensorLoopTest(unittest.TestCase):
         sensor_loop.run(Rounds(3), 0.5)
         self.assertEqual(rounds, [1, 2, 3])  # each time after the round's reads
 
+    def test_while_the_thermistors_are_paused_the_adc_is_left_alone(self):
+        # The bike battery is off: the heater can't use them, and the other sensors carry on
+        paused = [True]
+        rounds = []
+        sensor_loop = SensorLoop(self.pressure, self.light, self.adc,
+                                 publish=lambda topic, payload: self.published.append(topic),
+                                 publish_every_s=5, on_round=lambda: rounds.append(1),
+                                 thermistors_paused=lambda: paused[0])
+        sensor_loop.run(Rounds(3), 0.5)
+        self.assertEqual((self.pressure.reads, self.light.reads, self.adc.starts, self.adc.reads), (3, 3, 0, 0))
+        self.assertEqual(len(rounds), 3)  # the watchdog is still fed
+        self.assertEqual(self.published, [])
+        paused[0] = False
+        sensor_loop.read_all()
+        self.assertEqual((self.adc.starts, self.adc.reads), (1, 1))
+        self.assertIn('telemetry/thermistor/AIN3', self.published)
+
     def test_each_sensor_is_started_once(self):
         self.sensor_loop().run(Rounds(3), 0.5)
         self.assertEqual((self.pressure.starts, self.light.starts, self.adc.starts), (1, 1, 1))

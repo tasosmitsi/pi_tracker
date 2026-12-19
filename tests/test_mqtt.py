@@ -125,9 +125,9 @@ class HeaterCommandsTest(MqttTestCase):
         for command in ('heater_relay_on', 'heater_fet_on', 'heater_fet_off', 'heater_fet_on', 'heater_relay_off'):
             self.send(command)
         self.assertEqual(self.published_states(), [
-            '{"relay": 1, "fet": 0, "thermostat": 0}', '{"relay": 1, "fet": 1, "thermostat": 0}',
-            '{"relay": 1, "fet": 0, "thermostat": 0}', '{"relay": 1, "fet": 1, "thermostat": 0}',
-            '{"relay": 0, "fet": 0, "thermostat": 0}'])  # relay off took the FET off too
+            '{"relay": 1, "fet": 0, "thermostat": 0, "paused": 0}', '{"relay": 1, "fet": 1, "thermostat": 0, "paused": 0}',
+            '{"relay": 1, "fet": 0, "thermostat": 0, "paused": 0}', '{"relay": 1, "fet": 1, "thermostat": 0, "paused": 0}',
+            '{"relay": 0, "fet": 0, "thermostat": 0, "paused": 0}'])  # relay off took the FET off too
         self.assertEqual(self.client.published[-1], ('bike1/errors', '', 0, False))
 
     def test_heater_on_and_off_switch_the_thermostat(self):
@@ -135,20 +135,20 @@ class HeaterCommandsTest(MqttTestCase):
         self.send('heater_on')
         self.send('heater_off')
         self.assertEqual(self.published_states(), [
-            '{"relay": 1, "fet": 0, "thermostat": 1}', '{"relay": 0, "fet": 0, "thermostat": 0}'])
+            '{"relay": 1, "fet": 0, "thermostat": 1, "paused": 0}', '{"relay": 0, "fet": 0, "thermostat": 0, "paused": 0}'])
 
     def test_a_retained_heater_on_is_ignored(self):
         heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
         with self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
             self.send('heater_on', retain=True)
-        self.assertEqual(heater.current.state(), {'relay': 0, 'fet': 0, 'thermostat': 0})
+        self.assertEqual(heater.current.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
 
     def test_a_retained_command_is_ignored(self):
         # It would come back on every reconnect, and switch the heater on again after a restart
         heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
         with self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
             self.send('heater_fet_on', retain=True)
-        self.assertEqual(heater.current.state(), {'relay': 0, 'fet': 0, 'thermostat': 0})
+        self.assertEqual(heater.current.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
         self.assertEqual([topic for topic, *rest in self.client.published], ['bike1/errors'])
 
     def test_without_a_heater_the_commands_answer_with_an_error(self):
@@ -158,10 +158,29 @@ class HeaterCommandsTest(MqttTestCase):
         self.assertEqual(self.client.published[0][0], 'bike1/errors')
         self.assertIn("no saddle heater", self.client.published[0][1])
 
+    def test_while_the_bike_battery_is_off_switching_on_by_hand_is_refused(self):
+        heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
+        heater.current.pause()
+        with self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
+            self.send('heater_relay_on')
+        self.assertEqual(heater.current.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 1})
+        self.assertEqual(len(self.client.published), 1)
+        self.assertEqual(self.client.published[0][0], 'bike1/errors')
+        self.assertIn('the bike battery is off', self.client.published[0][1])
+
+    def test_heater_on_while_the_bike_battery_is_off_waits_for_it(self):
+        heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
+        heater.current.pause()
+        with self.assertLogs('pi_tracker.actions', 'INFO') as logs:
+            self.send('heater_on')
+        self.assertIn('thermostat on, paused while the bike battery is off', logs.output[-1])
+        self.assertEqual(self.published_states(), ['{"relay": 0, "fet": 0, "thermostat": 1, "paused": 1}'])
+        self.assertEqual(self.client.published[-1], ('bike1/errors', '', 0, False))
+
     def test_alarm_commands_leave_the_heater_alone(self):
         heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
         self.send('arm_alarm')
-        self.assertEqual(self.published_states(), ['{"relay": 0, "fet": 0, "thermostat": 0}'])  # only reported
+        self.assertEqual(self.published_states(), ['{"relay": 0, "fet": 0, "thermostat": 0, "paused": 0}'])  # only reported
 
 
 class ConnectionTest(MqttTestCase):

@@ -46,7 +46,7 @@ Publish them to `<client_id>/command` (`pi0w/command`) with QoS 1, not retained:
 | `heater_fet_on`, `heater_fet_off` | by hand: the saddle heater's MOSFET, on P0, fully on or off |
 
 - The new state goes out at once and with every telemetry round, on
-  `telemetry/alarm_state` and `telemetry/heater` (`{"relay": 1, "fet": 0, "thermostat": 1}`).
+  `telemetry/alarm_state` and `telemetry/heater` (`{"relay": 1, "fet": 0, "thermostat": 1, "paused": 0}`).
 - The thermostat looks once a second (`intervals.thermostat_s`). It switches the
   MOSFET off once the hottest thermistor reaches `heater.setpoint_c` (45 °C), and
   on again `heater.hysteresis_c` (1 °C) below that. Every input in `CHANNELS`
@@ -61,6 +61,13 @@ Publish them to `<client_id>/command` (`pi0w/command`) with QoS 1, not retained:
   the thermostat, and take the MOSFET off unless they switch it on.
 - Both outputs are off when the tracker starts, and switched off when it stops.
   After a restart the thermostat stays off until the next `heater_on`.
+- The heater runs off the bike battery. Once the INA228 has read under
+  `bike_battery.off_below_v` (20 V) for `bike_battery.settle_s` (3 s), the heater
+  pauses: MOSFET and relay off, and `"paused": 1`. `heater_on` is kept, and
+  carries on once the battery reads `bike_battery.on_from_v` (40 V) again;
+  switching on by hand is refused until then. While it's off, the thermistors
+  aren't read, `telemetry/heater` and `telemetry/thermistor/*` stay quiet, and
+  `telemetry/bike_battery` goes out every `bike_battery.post_while_off_s` (5 minutes).
 - A heater command published with retain on works once, when it arrives. The
   copy the broker keeps, and hands out again on every reconnect, is ignored.
 - A command sent while the tracker is offline still arrives when it reconnects,

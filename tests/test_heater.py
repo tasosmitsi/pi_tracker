@@ -41,11 +41,11 @@ class SwitchingTest(unittest.TestCase):
 
     def test_each_switches_on_its_own(self):
         self.heater.switch_relay(True)
-        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 0})
+        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 0, 'paused': 0})
         self.heater.switch_fet(True)
-        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 1, 'thermostat': 0})
+        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 1, 'thermostat': 0, 'paused': 0})
         self.heater.switch_fet(False)
-        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 0})
+        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 0, 'paused': 0})
 
     def test_relay_off_switches_the_fet_off_first(self):
         # So the relay never breaks the heater's current
@@ -54,7 +54,7 @@ class SwitchingTest(unittest.TestCase):
         del self.calls[:]
         self.heater.switch_relay(False)
         self.assertEqual(self.calls, ['fet off', 'relay off'])
-        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0})
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
 
     def test_the_relay_goes_off_even_when_the_fet_fails(self):
         self.heater.switch_relay(True)
@@ -103,7 +103,7 @@ class ThermostatTest(unittest.TestCase):
 
     def test_heater_on_switches_the_relay_on_and_the_fet_follows_the_hottest(self):
         self.heater.thermostat_on()
-        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 1})
+        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 1, 'paused': 0})
         self.step(AIN0=30.0, AIN3=40.0)
         self.assertEqual(self.fet.value, 1)
         self.step(AIN0=45.0, AIN3=40.0)   # the hottest reaches the setpoint
@@ -128,7 +128,7 @@ class ThermostatTest(unittest.TestCase):
         self.heater.thermostat_off()
         self.assertEqual(self.calls, ['fet off', 'relay off'])
         self.step(AIN3=40.0)
-        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0})
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
 
     def test_nothing_is_switched_before_heater_on(self):
         self.step(AIN3=40.0)
@@ -167,7 +167,7 @@ class ThermostatTest(unittest.TestCase):
         with self.assertLogs('pi_tracker.heater', 'WARNING'):
             self.assertIn('cut off: AIN1 at 55.0 °C', self.step(AIN1=55.0, AIN3=40.0))
         self.assertEqual(self.calls, ['fet off', 'relay off'])
-        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0})
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
         self.assertIsNone(self.step(AIN1=56.0, AIN3=40.0))  # all off: nothing more to do or say
 
     def test_the_cut_off_also_watches_a_heater_switched_by_hand(self):
@@ -175,7 +175,7 @@ class ThermostatTest(unittest.TestCase):
         self.heater.switch_fet(True)
         with self.assertLogs('pi_tracker.heater', 'WARNING'):
             self.assertIn('cut off', self.step(AIN3=60.0))
-        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0})
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
 
     def test_the_cut_off_counts_a_hot_reading_while_another_is_broken(self):
         self.heater.switch_relay(True)
@@ -187,7 +187,7 @@ class ThermostatTest(unittest.TestCase):
         self.heater.thermostat_on()
         self.step(AIN3=40.0)
         self.heater.switch_relay(True)
-        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 0})
+        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 0, 'paused': 0})
         self.step(AIN3=40.0)  # the thermostat doesn't switch it on again
         self.assertEqual(self.fet.value, 0)
 
@@ -196,6 +196,128 @@ class ThermostatTest(unittest.TestCase):
         self.heater.close()
         del self.calls[:]
         self.assertIsNone(self.step(AIN3=60.0))
+        self.assertEqual(self.calls, [])
+
+
+class PauseTest(unittest.TestCase):
+    """The bike battery goes off and comes back: pause() and resume()."""
+
+    def setUp(self):
+        self.calls = []
+        self.relay = FakeOutput('relay', self.calls)
+        self.fet = FakeOutput('fet', self.calls)
+        self.clock = FakeClock()
+        self.heater = heater.SaddleHeater(self.relay, self.fet, clock=self.clock)
+
+    def step(self, **readings):
+        self.heater.update_readings(readings)
+        return self.heater.tick()
+
+    def test_pause_switches_the_fet_then_the_relay_off_and_keeps_heater_on(self):
+        self.heater.thermostat_on()
+        self.step(AIN3=40.0)
+        del self.calls[:]
+        self.heater.pause()
+        self.assertEqual(self.calls, ['fet off', 'relay off'])
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 1, 'paused': 1})
+
+    def test_while_paused_the_thermostat_switches_and_reports_nothing(self):
+        self.heater.thermostat_on()
+        self.heater.pause()
+        del self.calls[:]
+        self.assertIsNone(self.step(AIN3=40.0))
+        self.clock.now += heater.STALE_S + 1
+        self.assertIsNone(self.heater.tick())
+        self.assertEqual(self.calls, [])
+
+    def test_resume_carries_heater_on_on_once_fresh_readings_come(self):
+        self.heater.thermostat_on()
+        self.step(AIN3=40.0)
+        self.heater.pause()
+        self.clock.now += 600  # the readings from before the pause are old
+        del self.calls[:]
+        self.heater.resume()
+        self.assertEqual(self.calls, ['relay on'])
+        self.assertEqual(self.heater.state(), {'relay': 1, 'fet': 0, 'thermostat': 1, 'paused': 0})
+        self.clock.now += 1
+        self.assertIsNone(self.heater.tick())  # waits for the sensor loop, without a report
+        self.assertEqual(self.fet.value, 0)
+        self.assertIsNone(self.step(AIN3=40.0))
+        self.assertEqual(self.fet.value, 1)
+
+    def test_after_resume_missing_readings_are_reported_after_stale_s(self):
+        self.heater.thermostat_on()
+        self.heater.pause()
+        self.heater.resume()
+        self.clock.now += heater.STALE_S + 1
+        with self.assertLogs('pi_tracker.heater', 'WARNING'):
+            self.assertIn('no thermistor readings', self.heater.tick())
+
+    def test_heater_on_while_paused_waits_for_resume(self):
+        self.heater.pause()
+        del self.calls[:]
+        self.heater.thermostat_on()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 1, 'paused': 1})
+        self.heater.resume()
+        self.assertEqual(self.calls, ['relay on'])
+
+    def test_heater_off_while_paused_is_kept_too(self):
+        self.heater.thermostat_on()
+        self.heater.pause()
+        self.heater.thermostat_off()
+        del self.calls[:]
+        self.heater.resume()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
+
+    def test_switching_on_by_hand_is_refused_while_paused(self):
+        self.heater.thermostat_on()
+        self.heater.pause()
+        del self.calls[:]
+        for switch in (self.heater.switch_relay, self.heater.switch_fet):
+            with self.assertRaises(heater.BikeBatteryOff):
+                switch(True)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 1, 'paused': 1})  # heater_on kept
+
+    def test_switching_off_by_hand_while_paused_ends_heater_on(self):
+        self.heater.thermostat_on()
+        self.heater.pause()
+        self.heater.switch_relay(False)
+        self.heater.resume()
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
+
+    def test_switching_by_hand_is_not_kept_across_a_pause(self):
+        self.heater.switch_relay(True)
+        self.heater.switch_fet(True)
+        self.heater.pause()
+        self.heater.resume()
+        self.assertEqual(self.heater.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
+
+    def test_a_pause_that_failed_is_tried_again_on_the_next_tick(self):
+        self.heater.switch_relay(True)
+        self.heater.switch_fet(True)
+        self.fet.fails = True
+        with self.assertRaises(OSError):
+            self.heater.pause()
+        self.assertEqual((self.relay.value, self.fet.value), (0, 1))  # the relay went off anyway
+        self.fet.fails = False
+        self.assertIsNone(self.heater.tick())
+        self.assertEqual(self.fet.value, 0)
+
+    def test_resume_without_a_pause_does_nothing(self):
+        self.heater.thermostat_on()
+        del self.calls[:]
+        self.heater.resume()
+        self.assertEqual(self.calls, [])
+
+    def test_once_closed_pause_and_resume_do_nothing(self):
+        self.heater.thermostat_on()
+        self.heater.close()
+        del self.calls[:]
+        self.heater.pause()
+        self.heater.resume()
         self.assertEqual(self.calls, [])
 
 
@@ -211,12 +333,12 @@ class PinsTest(unittest.TestCase):
         saddle = heater.SaddleHeater.open(pin_factory=self.factory)
         self.assertEqual((self.relay_pin.function, self.fet_pin.function), ('output', 'output'))
         self.assertEqual((self.relay_pin.state, self.fet_pin.state), (0, 0))
-        self.assertEqual(saddle.state(), {'relay': 0, 'fet': 0, 'thermostat': 0})
+        self.assertEqual(saddle.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
 
         saddle.switch_relay(True)
         saddle.switch_fet(True)
         self.assertEqual((self.relay_pin.state, self.fet_pin.state), (1, 1))
-        self.assertEqual(saddle.state(), {'relay': 1, 'fet': 1, 'thermostat': 0})
+        self.assertEqual(saddle.state(), {'relay': 1, 'fet': 1, 'thermostat': 0, 'paused': 0})
         saddle.close()
 
     def test_closed_it_drives_nothing_and_takes_no_commands(self):

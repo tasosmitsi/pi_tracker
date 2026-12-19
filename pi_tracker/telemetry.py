@@ -1,7 +1,7 @@
 import json
 import logging
 
-from pi_tracker import alarm, heater
+from pi_tracker import alarm, bike_power, heater
 from pi_tracker.net.modem import get_modem_stats_sync
 from pi_tracker.net.mqtt import post_message
 
@@ -17,11 +17,20 @@ def post_modem(mqtt_client, modem):
     post_message(mqtt_client, 'modem/stats', publish_message)
     return True
 
-def post_bike_battery(mqtt_client, ina228):
-    """The bike battery's voltage, current, power, energy and charge from the INA228, on its own timer."""
+def post_bike_battery(mqtt_client, ina228, power):
+    """The bike battery's voltage, current, power, energy and charge from the INA228, on its own timer.
+    `power` (pi_tracker/bike_power.py) says which readings go out, and the saddle heater follows it."""
     reading = {name: round(value, 4) for name, value in ina228.read_data().items()}
     log.debug("INA228 %s", reading)
-    post_message(mqtt_client, 'telemetry/bike_battery', json.dumps(reading))
+    change, post = power.update(reading['voltage_v'])
+    if post:
+        post_message(mqtt_client, 'telemetry/bike_battery', json.dumps(reading))
+    if change is not None and heater.current is not None:
+        if change:
+            heater.current.resume()
+        else:
+            heater.current.pause()
+        post_message(mqtt_client, 'telemetry/heater', json.dumps(heater.current.state()))
     return True
 
 def run_thermostat(mqtt_client, saddle_heater):
@@ -32,9 +41,10 @@ def run_thermostat(mqtt_client, saddle_heater):
     return True
 
 def telemetry(mqtt_client, modem_watcher, pijuice):
-    # The alarm and heater states first: they matter most, and a failed PiJuice read below mustn't hold them back
+    # The alarm and heater states first: they matter most, and a failed PiJuice read below mustn't hold them back.
+    # The heater's only while the bike battery may be on: off, it can't heat, and its pause went out once.
     post_message(mqtt_client, 'telemetry/alarm_state', alarm.current.state)
-    if heater.current is not None:
+    if heater.current is not None and not bike_power.is_off():
         post_message(mqtt_client, 'telemetry/heater', json.dumps(heater.current.state()))
     post_message(mqtt_client, 'telemetry/modem', json.dumps(get_modem_stats_sync(modem_watcher.modem)))
     post_message(mqtt_client, 'telemetry/power_management', json.dumps(get_power_management_stats_sync(pijuice)))

@@ -152,7 +152,13 @@ def on_message(client, userdata, msg):
             post_message(client,'errors', f"Received message: {message} from topic: {msg.topic}, retained, so ignored. Clear it on the broker.")
             return
         switch, on = HEATER_COMMANDS[message]
-        if not switch(on):
+        try:
+            found = switch(on)
+        except heater.BikeBatteryOff as e:
+            log.warning("Received message: %s from topic: %s, but %s", message, msg.topic, e)
+            post_message(client,'errors', f"Received message: {message} from topic: {msg.topic}, but {e}")
+            return
+        if not found:
             log.warning("Received message: %s from topic: %s, but there's no saddle heater.", message, msg.topic)
             post_message(client,'errors', f"Received message: {message} from topic: {msg.topic}, but there's no saddle heater (its pins couldn't be claimed at start-up).")
             return

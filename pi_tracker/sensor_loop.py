@@ -19,10 +19,11 @@ log = logging.getLogger(__name__)
 class _Step:
     """One sensor in the loop: whether it has started, and its failures."""
 
-    def __init__(self, name, sensor, read):
+    def __init__(self, name, sensor, read, paused=None):
         self.name = name
         self.sensor = sensor
         self.read = read
+        self.paused = paused  # skipped while it returns True
         self.started = False
         self.failures = FailureLog(name, log)
 
@@ -33,13 +34,16 @@ class SensorLoop:
     `on_round()`, if given, is called after every round (the systemd watchdog uses it).
     `on_thermistors(readings)`, if given, gets every ADC read's thermistors: channel -> °C,
     or None when open or shorted (the saddle heater's thermostat uses them).
+    `thermistors_paused()`, if given, is asked every round: while it's True the ADC isn't read
+    (the bike battery is off, so the heater can't use them).
     """
 
-    def __init__(self, pressure, light, adc, publish, publish_every_s, on_round=None, on_thermistors=None):
+    def __init__(self, pressure, light, adc, publish, publish_every_s, on_round=None, on_thermistors=None,
+                 thermistors_paused=None):
         self._steps = [
             _Step('LPS22HB', pressure, self._read_pressure),
             _Step('TCS34725', light, self._read_light),
-            _Step('SGM58031', adc, self._read_adc),
+            _Step('SGM58031', adc, self._read_adc, paused=thermistors_paused),
         ]
         self._publish = publish
         self._publish_every_s = publish_every_s
@@ -60,6 +64,8 @@ class SensorLoop:
 
     def read_all(self):
         for step in self._steps:
+            if step.paused is not None and step.paused():
+                continue
             try:
                 if not step.started:
                     step.sensor.initialize()
