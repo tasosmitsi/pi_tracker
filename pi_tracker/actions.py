@@ -1,6 +1,6 @@
 import logging
 
-from pi_tracker import alarm
+from pi_tracker import alarm, heater
 
 log = logging.getLogger(__name__)
 
@@ -13,3 +13,24 @@ def disarm_alarm():
     # do other things, like play a sound
     if alarm.current.disarm():
         log.info("Alarm state is being changed to dis-armed...")
+
+def switch_heater_relay(on):
+    """Returns False if there's no heater. Off switches the FET off first."""
+    if heater.current is None:
+        return False
+    heater.current.switch_relay(on)
+    _log_heater()
+    return True
+
+def switch_heater_fet(on):
+    """Returns False if there's no heater."""
+    if heater.current is None:
+        return False
+    heater.current.switch_fet(on)
+    _log_heater()
+    return True
+
+def _log_heater():
+    state = heater.current.state()
+    log.info("Saddle heater: relay %s, FET %s",
+             'on' if state['relay'] else 'off', 'on' if state['fet'] else 'off')

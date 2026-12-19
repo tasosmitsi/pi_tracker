@@ -1,5 +1,6 @@
 import fnmatch
 import functools
+import json
 import logging
 import ssl
 
@@ -8,8 +9,8 @@ from paho.mqtt.enums import MQTTProtocolVersion
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 
-from pi_tracker import alarm, settings
-from pi_tracker.actions import arm_alarm, disarm_alarm
+from pi_tracker import alarm, heater, settings
+from pi_tracker.actions import arm_alarm, disarm_alarm, switch_heater_fet, switch_heater_relay
 from pi_tracker.failure_log import FailureLog
 
 log = logging.getLogger(__name__)
@@ -111,6 +112,14 @@ def post_message(mqtt_client, publish_topic, publish_message):
     except Exception as e:
         log.warning("Publishing to %s failed: %s", publish_topic, e)
 
+# The saddle heater's commands: what they switch, on or off
+HEATER_COMMANDS = {
+    'heater_relay_on': (switch_heater_relay, True),
+    'heater_relay_off': (switch_heater_relay, False),  # the FET goes off first
+    'heater_fet_on': (switch_heater_fet, True),
+    'heater_fet_off': (switch_heater_fet, False),
+}
+
 # Callback function for when a message is received
 def on_message(client, userdata, msg):
     client_id = settings.current.mqtt.client_id
@@ -134,14 +143,27 @@ def on_message(client, userdata, msg):
         disarm_alarm()
     elif msg.topic == client_id + "/command" and message == "arm_alarm":
         arm_alarm()
+    elif msg.topic == client_id + "/command" and message in HEATER_COMMANDS:
+        # A retained command comes back on every reconnect: after a restart it would switch the heater on again
+        if msg.retain:
+            log.warning("Received message: %s from topic: %s, retained, so ignored.", message, msg.topic)
+            post_message(client,'errors', f"Received message: {message} from topic: {msg.topic}, retained, so ignored. Clear it on the broker.")
+            return
+        switch, on = HEATER_COMMANDS[message]
+        if not switch(on):
+            log.warning("Received message: %s from topic: %s, but there's no saddle heater.", message, msg.topic)
+            post_message(client,'errors', f"Received message: {message} from topic: {msg.topic}, but there's no saddle heater (its pins couldn't be claimed at start-up).")
+            return
     # add more else if here
     else:
         log.warning("Received message: %s from topic: %s, Unknown command.", message, msg.topic)
         post_message(client,'errors', f"Received message: {message} from topic: {msg.topic}, Unknown command.")
         return
 
-    # post the new alarm state back immediately
+    # post the new states back immediately
     post_message(client,'telemetry/alarm_state', alarm.current.state)
+    if heater.current is not None:
+        post_message(client,'telemetry/heater', json.dumps(heater.current.state()))
     # clear the errors by posting empty string
     post_message(client,'errors', f"")
     return

@@ -1,7 +1,7 @@
 import json
 import logging
 
-from pi_tracker import alarm
+from pi_tracker import alarm, heater
 from pi_tracker.net.modem import get_modem_stats_sync
 from pi_tracker.net.mqtt import post_message
 
@@ -25,8 +25,10 @@ def post_bike_battery(mqtt_client, ina228):
     return True
 
 def telemetry(mqtt_client, modem_watcher, pijuice):
-    # The alarm state first: it matters most, and a failed PiJuice read below mustn't hold it back
+    # The alarm and heater states first: they matter most, and a failed PiJuice read below mustn't hold them back
     post_message(mqtt_client, 'telemetry/alarm_state', alarm.current.state)
+    if heater.current is not None:
+        post_message(mqtt_client, 'telemetry/heater', json.dumps(heater.current.state()))
     post_message(mqtt_client, 'telemetry/modem', json.dumps(get_modem_stats_sync(modem_watcher.modem)))
     post_message(mqtt_client, 'telemetry/power_management', json.dumps(get_power_management_stats_sync(pijuice)))
     return True

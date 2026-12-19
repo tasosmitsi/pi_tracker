@@ -6,7 +6,7 @@ import os
 import smbus2
 from pijuice import PiJuice
 
-from pi_tracker import alarm, log_setup, settings, systemd
+from pi_tracker import alarm, heater, log_setup, settings, systemd
 from pi_tracker.button import check_button
 from pi_tracker.net.modem import ModemWatcher
 from pi_tracker.net.mqtt import mqtt_ini, mqtt_stop, post_message
@@ -58,6 +58,15 @@ def main():
     state_dir = os.path.expanduser(settings.current.state.directory)
     alarm.current = alarm.AlarmState(os.path.join(state_dir, alarm.FILE_NAME))
 
+    # The saddle heater, switched by MQTT commands: off from here until a command switches
+    # it on, and off again first thing when the app stops (below). Without its pins the
+    # tracker runs on, and the heater commands answer with an error.
+    try:
+        heater.current = heater.SaddleHeater.open()
+        log.info("Saddle heater ready, relay and FET off")
+    except Exception:
+        log.exception("Can't claim the saddle heater's pins, running without it")
+
     # config.btn_state = {'data': {'SW1': 'NO_EVENT'}, 'error': 'NO_ERROR'}
 
     intervals = settings.current.intervals
@@ -106,6 +115,14 @@ def main():
             systemd.notify('READY=1')  # everything is up; MQTT and the modem connect in the background
             exit_code = run_with_main_loop(sensors)
     finally:
+        # The heater first, before anything that could hang: off, and no command switches it on again
+        if heater.current is not None:
+            log.info("Switching the saddle heater off...")
+            try:
+                heater.current.close()
+            except Exception:
+                log.exception("Switching the saddle heater off failed")
+
         # Also when something failed or got stuck: the timers stop and the status says offline.
         # The loop has stopped by now, so no timer fires on the closed PiJuice or bus in between.
         for timer in timers:

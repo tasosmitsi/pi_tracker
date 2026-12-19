@@ -3,7 +3,7 @@ import types
 import unittest
 from unittest import mock
 
-from pi_tracker import alarm, settings
+from pi_tracker import alarm, heater, settings
 from pi_tracker.failure_log import FailureLog
 
 # pi_tracker/net/mqtt.py needs paho-mqtt.
@@ -50,10 +50,24 @@ class FakeMessageInfo:
 
 
 class FakeMessage:
-    def __init__(self, topic, payload, qos=1):
+    def __init__(self, topic, payload, qos=1, retain=False):
         self.topic = topic
         self.payload = payload if isinstance(payload, bytes) else payload.encode()
         self.qos = qos
+        self.retain = retain  # True when it comes from the broker's retained store
+
+
+class FakeOutput:
+    """Like a gpiozero DigitalOutputDevice."""
+
+    def __init__(self):
+        self.value = 0
+
+    def on(self):
+        self.value = 1
+
+    def off(self):
+        self.value = 0
 
 
 @unittest.skipUnless(HAVE_PAHO, 'paho-mqtt is not installed')
@@ -61,14 +75,15 @@ class MqttTestCase(unittest.TestCase):
     def setUp(self):
         from pi_tracker.net import mqtt
         self.mqtt = mqtt
-        self.saved = settings.current, alarm.current, mqtt._connection
+        self.saved = settings.current, alarm.current, mqtt._connection, heater.current
         settings.current = settings.Settings(mqtt=settings.MqttSettings(client_id='bike1', qos=0))
         alarm.current = alarm.AlarmState()
+        heater.current = None
         mqtt._connection = FailureLog('MQTT connect', mqtt.log)
         self.client = FakeClient()
 
     def tearDown(self):
-        settings.current, alarm.current, self.mqtt._connection = self.saved
+        settings.current, alarm.current, self.mqtt._connection, heater.current = self.saved
 
 
 class TopicsFollowTheSettingsTest(MqttTestCase):
@@ -96,6 +111,43 @@ class TopicsFollowTheSettingsTest(MqttTestCase):
     def test_subscribes_under_the_configured_client_id(self):
         self.mqtt.on_connect(self.client, None, NEW_SESSION, SUCCESS, None)
         self.assertEqual(self.client.subscribed, [('bike1/command/#', 1)])  # QoS 1, so the broker queues commands
+
+
+class HeaterCommandsTest(MqttTestCase):
+    def send(self, command, retain=False):
+        self.mqtt.on_message(self.client, None, FakeMessage('bike1/command', command, retain=retain))
+
+    def published_states(self):
+        return [payload for topic, payload, qos, retain in self.client.published if topic == 'bike1/telemetry/heater']
+
+    def test_each_command_switches_and_the_new_state_goes_out(self):
+        heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
+        for command in ('heater_relay_on', 'heater_fet_on', 'heater_fet_off', 'heater_fet_on', 'heater_relay_off'):
+            self.send(command)
+        self.assertEqual(self.published_states(), [
+            '{"relay": 1, "fet": 0}', '{"relay": 1, "fet": 1}', '{"relay": 1, "fet": 0}',
+            '{"relay": 1, "fet": 1}', '{"relay": 0, "fet": 0}'])  # relay off took the FET off too
+        self.assertEqual(self.client.published[-1], ('bike1/errors', '', 0, False))
+
+    def test_a_retained_command_is_ignored(self):
+        # It would come back on every reconnect, and switch the heater on again after a restart
+        heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
+        with self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
+            self.send('heater_fet_on', retain=True)
+        self.assertEqual(heater.current.state(), {'relay': 0, 'fet': 0})
+        self.assertEqual([topic for topic, *rest in self.client.published], ['bike1/errors'])
+
+    def test_without_a_heater_the_commands_answer_with_an_error(self):
+        with self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
+            self.send('heater_relay_on')
+        self.assertEqual(len(self.client.published), 1)
+        self.assertEqual(self.client.published[0][0], 'bike1/errors')
+        self.assertIn("no saddle heater", self.client.published[0][1])
+
+    def test_alarm_commands_leave_the_heater_alone(self):
+        heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
+        self.send('arm_alarm')
+        self.assertEqual(self.published_states(), ['{"relay": 0, "fet": 0}'])  # only reported
 
 
 class ConnectionTest(MqttTestCase):

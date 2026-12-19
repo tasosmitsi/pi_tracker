@@ -34,6 +34,26 @@ enabling it is up to you:
   (`gir1.2-modemmanager-1.0`), the PiJuice software and lgpio come from apt, so
   make the venv with `--system-site-packages`.
 
+## Commands
+Publish them to `<client_id>/command` (`pi0w/command`) with QoS 1, not retained:
+
+| Command | What it does |
+|---|---|
+| `arm_alarm` | arms the alarm; a press on the PiJuice's SW1 does too |
+| `disarm_alarm` | disarms it; only possible over MQTT |
+| `heater_relay_on`, `heater_relay_off` | the saddle heater's relay, on P1 of the Sense HAT (B). Off switches the FET off first |
+| `heater_fet_on`, `heater_fet_off` | the saddle heater's MOSFET, on P0, fully on or off |
+
+- The new state goes out at once and with every telemetry round, on
+  `telemetry/alarm_state` and `telemetry/heater` (`{"relay": 1, "fet": 0}`).
+- The heater has no temperature control yet: watch the saddle's NTC
+  (`telemetry/thermistor/AIN3`) and switch it off yourself. Both outputs are off
+  when the tracker starts, and switched off when it stops.
+- A heater command published with retain on works once, when it arrives. The
+  copy the broker keeps, and hands out again on every reconnect, is ignored.
+- A command sent while the tracker is offline still arrives when it reconnects,
+  so don't switch the heater on while `pi0w/status` says `offline`.
+
 ## Deploy
 `deploy/deploy.sh`, run on the Pi, installs the system files in `deploy/`, only
 those that changed, and installs `wireguard-tools` and `nftables` if they're missing:
@@ -84,7 +104,8 @@ aren't installed.
       pivpn-box/         for the PiVPN box: what the bike may reach at home
     pi_tracker/
       alarm.py           alarm state, saved to alarm.json on every change
-      actions.py         arm_alarm / disarm_alarm
+      actions.py         what the commands do: arm and disarm, switch the heater
+      heater.py          the saddle heater: relay and FET on the Sense HAT's P1 and P0
       button.py          PiJuice SW1: a single press arms
       telemetry.py       the telemetry callbacks and the stats they publish
       sensor_loop.py     starts and reads the sensors; one that fails is tried again next round
