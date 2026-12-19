@@ -273,9 +273,9 @@ class HistoryCommandTest(MqttTestCase):
         self.addCleanup(setattr, history, 'current', saved)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        with open(os.path.join(tmp.name, '2026-12-08T10-00-00Z_2026-12-08T11-00-00Z.jsonl'), 'w') as f:
-            f.write('{"time": "2026-12-08T10:00:00+00:00", "alarm_state": 0}\n')
-        history.current = history.History(['alarm_state'], directory=tmp.name)
+        with open(os.path.join(tmp.name, '2026-12-08.jsonl'), 'w') as f:
+            f.write('{"time": "2026-12-08T10:00:00.000+00:00", "alarm_state": 0}\n')
+        history.current = history.History(history.DiskLog(tmp.name, ['alarm_state']))
         self.mqtt.on_message(self.client, None, FakeMessage('bike1/command', 'send_history 2026-12-08'))
         self.assertEqual(self.client.published[0][0], 'bike1/history/saved')
         self.assertEqual(json.loads(self.client.published[0][1])['parts'], 1)

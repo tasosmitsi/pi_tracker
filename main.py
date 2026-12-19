@@ -6,7 +6,7 @@ import os
 import smbus2
 from pijuice import PiJuice
 
-from pi_tracker import alarm, bike_power, heater, history, log_setup, settings, systemd
+from pi_tracker import alarm, bike_power, heater, history, log_setup, settings, system_state, systemd
 from pi_tracker.button import check_button
 from pi_tracker.net.modem import ModemWatcher
 from pi_tracker.net.mqtt import mqtt_ini, mqtt_stop, post_message
@@ -79,10 +79,9 @@ def main():
     bike_power.current = bike_power.BikePower(bike_cfg.off_below_v, bike_cfg.on_from_v, bike_cfg.settle_s,
                                               bike_cfg.post_while_off_s)
 
-    # Telemetry kept while the tracker can't reach the broker: sent once it's back, saved to a
-    # file per outage, or both. An outage still going on when the tracker stopped carries on;
-    # see pi_tracker/history.py
-    history.current = history.from_settings(settings.current.history, state_dir, FIELDS)
+    # Telemetry kept with its time as it goes out: saved to a file a day (all the time, or only
+    # during an outage), and kept in memory while offline to send once back; see pi_tracker/history.py
+    history.current = history.from_settings(settings.current.history, settings.current.outage, state_dir, FIELDS)
 
     # config.btn_state = {'data': {'SW1': 'NO_EVENT'}, 'error': 'NO_ERROR'}
 
@@ -94,6 +93,7 @@ def main():
     modem.start()
 
     mqtt_client = mqtt_ini()
+    system_state.mqtt_client = mqtt_client  # the state's link; see pi_tracker/system_state.py
     timers = []  # GLib timers: their callbacks run on the main loop, one at a time
     try:
         # Under systemd with WatchdogSec (deploy/pi-tracker@.service): fed from a GLib

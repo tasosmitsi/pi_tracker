@@ -44,11 +44,11 @@ def _heater(switch, on):
     return run
 
 
-def _saved_outages():
-    """The History, if it saves outages; only then do the history commands work."""
-    if history.current is None or not history.current.saves:
-        raise CommandError("no outages are saved: history.save is off in config.yml.")
-    return history.current
+def _disk_log():
+    """The history on disk; the history commands read it."""
+    if history.current is None or history.current.disk is None:
+        raise CommandError("nothing is saved: history.fields is empty in config.yml.")
+    return history.current.disk
 
 
 def _time_range(start, end):
@@ -58,33 +58,32 @@ def _time_range(start, end):
         raise CommandError(str(e)) from e
 
 
-def _saved(keeper, *time_range):
+def _read(method, *args):
     try:
-        return keeper.saved(*time_range)
+        return method(*args)
     except OSError as e:
-        raise CommandError(f"the saved outages can't be read: {e}") from e
+        raise CommandError(f"the history can't be read: {e}") from e
 
 
 def _send_history(mqtt_client, start, end=None):
-    keeper = _saved_outages()
+    disk = _disk_log()
     first, last = _time_range(start, end)
     span = f"from {first.isoformat(timespec='seconds')} to {last.isoformat(timespec='seconds')}"
-    outages = [outage for outage in _saved(keeper, first, last) if outage.readings]
-    total = sum(outage.readings for outage in outages)
+    total = _read(disk.count, first, last, disk.max_send_readings)
     if not total:
         raise CommandError(f"there are no saved readings {span}.")
-    if total > keeper.max_send_readings:
-        raise CommandError(f"there are {total} saved readings {span}, more than history.max_send_readings "
-                           f"({keeper.max_send_readings}): ask for less.")
-    sent, parts = keeper.send_saved(mqtt_client, outages, first, last)
+    if total > disk.max_send_readings:
+        raise CommandError(f"there are more than history.max_send_readings ({disk.max_send_readings}) saved "
+                           f"readings {span}: ask for less.")
+    sent, parts = _read(disk.send, mqtt_client, first, last, total)
     if sent < parts:
         raise CommandError(f"only {sent} of the {parts} parts went out; try again.")
 
 
 def _list_history(mqtt_client, start=None, end=None):
-    keeper = _saved_outages()
-    outages = _saved(keeper, *_time_range(start, end)) if start is not None else _saved(keeper)
-    rc = keeper.publish_list(mqtt_client, outages)
+    disk = _disk_log()
+    files = _read(disk.summary, *_time_range(start, end)) if start is not None else _read(disk.summary)
+    rc = disk.publish_list(mqtt_client, files)
     if rc != history.MQTT_ERR_SUCCESS:
         raise CommandError(f"the list didn't go out ({rc}); try again.")
 
@@ -99,7 +98,7 @@ COMMANDS = {
     'heater_relay_off': Command(_heater(switch_heater_relay, False), retained=False),  # the FET goes off first
     'heater_fet_on': Command(_heater(switch_heater_fet, True), retained=False),
     'heater_fet_off': Command(_heater(switch_heater_fet, False), retained=False),
-    # Saved outages (history.save). A retained copy would send them again on every reconnect
+    # The history on disk. A retained copy would send it again on every reconnect
     'send_history': Command(_send_history, 'FROM [TO]', retained=False),
     'list_history': Command(_list_history, '[FROM] [TO]', retained=False),
 }

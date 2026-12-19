@@ -76,23 +76,27 @@ class LoadTest(unittest.TestCase):
         self.assertEqual(loaded.mqtt, settings.MqttSettings())
         self.assertEqual(loaded.intervals.telemetry_s, 10)
 
-    def test_the_history_keeps_the_battery_current_and_sends_it_by_default(self):
+    def test_by_default_the_history_saves_during_outages_and_the_outage_memory_is_on(self):
         self.assertEqual(settings.Settings().history, settings.HistorySettings(
-            fields=['power_management.battery_current'], send=True, save=False, max_readings=2000,
-            part_readings=2000, max_send_readings=50000))
+            enabled=False, fields=['bike_battery.current_a', 'power_management.battery_current'], max_file_mb=50,
+            keep_days=30, part_readings=2000, max_send_readings=50000))
+        self.assertEqual(settings.Settings().outage, settings.OutageSettings(
+            enabled=True, fields=['power_management.battery_current'], max_readings=2000))
 
     def test_history_fields_are_a_list(self):
-        self.write('history:\n  fields:\n    - bike_battery.current_a\n    - alarm_state\n  save: true\n')
+        self.write('history:\n  fields:\n    - bike_battery.current_a\n    - alarm_state\n  enabled: true\n'
+                   'outage:\n  fields: []\n')
         loaded = settings.load(self.path)
         self.assertEqual(loaded.history.fields, ['bike_battery.current_a', 'alarm_state'])
-        self.assertTrue(loaded.history.save)
+        self.assertTrue(loaded.history.enabled)
+        self.assertEqual(loaded.outage.fields, [])
 
     def test_a_single_history_field_without_a_list_keeps_the_default(self):
         self.write('history:\n  fields: bike_battery.current_a\n')
         with self.assertLogs('pi_tracker.settings', 'WARNING') as logs:
             loaded = settings.load(self.path)
         self.assertIn('history.fields should be list', logs.output[0])
-        self.assertEqual(loaded.history.fields, ['power_management.battery_current'])
+        self.assertEqual(loaded.history.fields, ['bike_battery.current_a', 'power_management.battery_current'])
 
     def test_the_config_yml_in_the_repo_loads_without_complaints(self):
         with self.assertNoLogs('pi_tracker.settings', 'WARNING'):

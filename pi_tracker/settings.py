@@ -71,13 +71,22 @@ class BikeBatterySettings:
 
 @dataclasses.dataclass(frozen=True)
 class HistorySettings:
-    # Telemetry kept while the tracker can't reach the broker; see pi_tracker/history.py
-    fields: list = dataclasses.field(default_factory=lambda: ['power_management.battery_current'])
-    send: bool = True                   # once back online, the outage goes out on history
-    save: bool = False                  # each outage also goes to a file in <state.directory>/history
-    max_readings: int = 2000            # the automatic send: the newest this many (the file keeps them all)
+    # Telemetry saved to disk, a file a day; see pi_tracker/history.py
+    enabled: bool = False               # saves all the time; off, only during an outage
+    fields: list = dataclasses.field(default_factory=lambda: ['bike_battery.current_a',
+                                                              'power_management.battery_current'])
+    max_file_mb: int = 50               # past this, the day goes on in a next file
+    keep_days: int = 30                 # older days are compressed into <state.directory>/history/archive
     part_readings: int = 2000           # send_history: readings per message
     max_send_readings: int = 50000      # send_history: a range with more than this is refused
+
+
+@dataclasses.dataclass(frozen=True)
+class OutageSettings:
+    # Telemetry kept in memory while offline, sent once back; see pi_tracker/history.py
+    enabled: bool = True
+    fields: list = dataclasses.field(default_factory=lambda: ['power_management.battery_current'])
+    max_readings: int = 2000            # the newest this many
 
 
 @dataclasses.dataclass(frozen=True)
@@ -89,6 +98,7 @@ class Settings:
     heater: HeaterSettings = dataclasses.field(default_factory=HeaterSettings)
     bike_battery: BikeBatterySettings = dataclasses.field(default_factory=BikeBatterySettings)
     history: HistorySettings = dataclasses.field(default_factory=HistorySettings)
+    outage: OutageSettings = dataclasses.field(default_factory=OutageSettings)
 
 
 current = Settings()

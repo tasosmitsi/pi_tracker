@@ -4,7 +4,7 @@ import types
 import unittest
 from unittest import mock
 
-from pi_tracker import alarm, bike_power, heater, history, latest, settings
+from pi_tracker import alarm, bike_power, heater, history, settings
 
 # telemetry.py publishes through pi_tracker/net/mqtt.py, which needs paho-mqtt.
 HAVE_PAHO = importlib.util.find_spec('paho') is not None
@@ -54,6 +54,24 @@ class FakePiJuice:
             'GetBatteryVoltage', 'GetBatteryCurrent', 'GetIoVoltage', 'GetIoCurrent')})
 
 
+class FakeKeeper:
+    """Like a History: what record() got, how often back_online() ran, and wanted() as given."""
+
+    def __init__(self, wanted=()):
+        self.records = []
+        self.sent = 0
+        self._wanted = list(wanted)
+
+    def wanted(self):
+        return self._wanted
+
+    def record(self, values):
+        self.records.append(values)
+
+    def back_online(self, mqtt_client):
+        self.sent += 1
+
+
 @unittest.skipUnless(HAVE_PAHO, 'paho-mqtt is not installed')
 class TelemetryTest(unittest.TestCase):
     def setUp(self):
@@ -66,8 +84,6 @@ class TelemetryTest(unittest.TestCase):
         heater.current = None
         bike_power.current = None
         history.current = None
-        latest._readings.clear()
-        self.addCleanup(latest._readings.clear)
         self.now = 1000.0
         self.client = FakeClient()
         self.no_modem = types.SimpleNamespace(modem=None)
@@ -84,9 +100,10 @@ class TelemetryTest(unittest.TestCase):
         return types.SimpleNamespace(read_data=lambda: {'voltage_v': voltage_v})
 
     def keeper(self, fields=('power_management.battery_current',)):
-        """A History past its start-up grace, as history.current."""
+        """A History with an outage memory of `fields`, past its start-up grace, as history.current."""
         clock = [0.0]
-        history.current = history.History(fields, clock=lambda: clock[0])
+        history.current = history.History(outage=history.OutageMemory(fields), clock=lambda: clock[0],
+                                          online=self.client.is_connected)
         clock[0] = history.STARTUP_GRACE_S
         return history.current
 
@@ -130,6 +147,43 @@ class TelemetryTest(unittest.TestCase):
         readings = json.loads(self.client.published[0][1])['readings']
         self.assertEqual([reading['power_management.battery_current'] for reading in readings], [None, None, None])
         self.assertEqual([reading['alarm_state'] for reading in readings], [0, 0, 0])
+
+    def test_offline_the_bike_battery_and_the_thermistors_are_not_read_by_the_round(self):
+        history.current = FakeKeeper(wanted=['bike_battery.current_a', 'thermistor.AIN0.temperature_c'])
+        pijuice = FakePiJuice()
+        self.client.connected = False
+        self.telemetry(self.client, self.no_modem, pijuice)
+        self.assertEqual(pijuice.calls, [])
+        self.assertEqual(history.current.records, [])  # they're kept as they go out, on their own
+
+    def test_offline_the_heater_is_read_only_while_the_bike_battery_may_be_on(self):
+        heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
+        history.current = FakeKeeper(wanted=['alarm_state', 'heater.relay'])
+        self.client.connected = False
+        self.telemetry(self.client, self.no_modem, FakePiJuice())
+        bike_power.current = self.power()
+        with self.assertLogs('pi_tracker.bike_power', 'INFO'):
+            bike_power.current.update(0.0)
+        self.telemetry(self.client, self.no_modem, FakePiJuice())
+        self.assertEqual(history.current.records, [{'alarm_state': 0, 'heater.relay': 0}, {'alarm_state': 0}])
+
+    def test_online_the_round_goes_to_the_history_as_one_reading(self):
+        heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
+        history.current = FakeKeeper()
+        self.telemetry(self.client, self.no_modem, FakePiJuice())
+        self.assertEqual(history.current.sent, 1)
+        self.assertEqual(history.current.records, [dict(
+            {'alarm_state': 0, 'heater.relay': 0, 'heater.fet': 0, 'heater.thermostat': 0, 'heater.paused': 0,
+             'modem.present': False},
+            **{'power_management.' + key: 1 for key in ('status', 'charge_level', 'fault_status', 'button_events',
+                                                        'battery_temperature', 'battery_voltage', 'battery_current',
+                                                        'io_voltage', 'io_current')})])
+
+    def test_a_failed_read_still_hands_the_history_what_went_out_before_it(self):
+        history.current = FakeKeeper()
+        with self.assertRaises(OSError):
+            self.telemetry(self.client, self.no_modem, FakePiJuice(OSError(121, 'Remote I/O error')))
+        self.assertEqual(history.current.records, [{'alarm_state': 0, 'modem.present': False}])
 
     def test_without_a_history_offline_telemetry_reads_everything_as_before(self):
         pijuice = FakePiJuice()
@@ -193,6 +247,21 @@ class TelemetryTest(unittest.TestCase):
             ('bike1/telemetry/bike_battery', '{"voltage_v": 0.0}'),  # 5 minutes on
         ])
 
+    def test_the_bike_battery_and_a_heater_change_go_to_the_history_as_they_go_out(self):
+        heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
+        history.current = FakeKeeper()
+        power = self.power()
+        with self.assertLogs('pi_tracker.bike_power', 'INFO'):
+            self.post_bike_battery(self.client, self.ina228(52.0), power)
+            self.post_bike_battery(self.client, self.ina228(0.0), power)
+        self.now += 1
+        self.post_bike_battery(self.client, self.ina228(0.0), power)  # off: goes out only every 5 minutes
+        self.assertEqual(history.current.records, [
+            {'bike_battery.voltage_v': 52.0},
+            {'heater.relay': 0, 'heater.fet': 0, 'heater.thermostat': 0, 'heater.paused': 0},
+            {'bike_battery.voltage_v': 0.0},
+            {'heater.relay': 0, 'heater.fet': 0, 'heater.thermostat': 0, 'heater.paused': 1}])
+
     def test_bike_battery_back_heater_on_carries_on(self):
         heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
         heater.current.thermostat_on()
@@ -235,8 +304,6 @@ class FieldsTest(unittest.TestCase):
         self.saved = alarm.current, heater.current
         alarm.current = alarm.AlarmState()
         heater.current = None
-        latest._readings.clear()
-        self.addCleanup(latest._readings.clear)
         self.no_modem = types.SimpleNamespace(modem=None)
 
     def tearDown(self):
@@ -260,25 +327,9 @@ class FieldsTest(unittest.TestCase):
         heater.current.switch_relay(True)
         self.assertEqual(self.read('heater.relay'), {'heater.relay': 1})
 
-    def test_the_bike_battery_and_the_thermistors_while_their_readings_are_fresh(self):
-        latest.put('bike_battery', {'voltage_v': 52.1, 'current_a': 3.2}, max_age_s=5)
-        latest.put('thermistor.AIN0', {'temperature_c': 21.5}, max_age_s=5)
-        latest.put('thermistor.AIN1', {'temperature_c': 30.0}, max_age_s=5, clock=lambda: -100)  # too old
-        self.assertEqual(self.read('bike_battery.current_a', 'thermistor.AIN0.temperature_c',
-                                   'thermistor.AIN1.temperature_c', 'thermistor.AIN2.temperature_c'),
-                         {'bike_battery.current_a': 3.2, 'thermistor.AIN0.temperature_c': 21.5,
-                          'thermistor.AIN1.temperature_c': None, 'thermistor.AIN2.temperature_c': None})
-
-    def test_the_bike_battery_reading_is_kept_for_the_history(self):
-        saved = bike_power.current, settings.current
-        self.addCleanup(lambda: setattr(bike_power, 'current', saved[0]) or setattr(settings, 'current', saved[1]))
-        settings.current = settings.Settings()
-        bike_power.current = bike_power.BikePower(off_below_v=20, on_from_v=40, settle_s=0, post_while_off_s=300)
-        client = FakeClient()
-        client.connected = False
-        self.telemetry.post_bike_battery(client, types.SimpleNamespace(read_data=lambda: {'voltage_v': 52.12346}),
-                                         bike_power.current)
-        self.assertEqual(latest.get('bike_battery'), {'voltage_v': 52.1235})
+    def test_a_field_the_round_doesnt_send_is_none(self):
+        self.assertEqual(self.read('bike_battery.current_a', 'thermistor.AIN0.temperature_c'),
+                         {'bike_battery.current_a': None, 'thermistor.AIN0.temperature_c': None})
 
     def test_every_field_the_producers_give_has_a_name(self):
         from tests.test_ina228 import FakeINA228

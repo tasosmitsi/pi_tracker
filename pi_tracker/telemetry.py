@@ -1,7 +1,7 @@
 import json
 import logging
 
-from pi_tracker import alarm, bike_power, heater, history, latest, settings
+from pi_tracker import alarm, bike_power, heater, history
 from pi_tracker.failure_log import FailureLog
 from pi_tracker.net.modem import get_modem_stats_sync
 from pi_tracker.net.mqtt import post_message
@@ -53,16 +53,18 @@ def post_bike_battery(mqtt_client, ina228, power):
     `power` (pi_tracker/bike_power.py) says which readings go out, and the saddle heater follows it."""
     reading = {name: round(value, 4) for name, value in ina228.read_data().items()}
     log.debug("INA228 %s", reading)
-    latest.put('bike_battery', reading, max_age_s=max(5, 3 * settings.current.intervals.bike_battery_s))
     change, post = power.update(reading['voltage_v'])
     if post:
         post_message(mqtt_client, 'telemetry/bike_battery', json.dumps(reading))
+        history.record(history.fields_of('bike_battery', reading))
     if change is not None and heater.current is not None:
         if change:
             heater.current.resume()
         else:
             heater.current.pause()
-        post_message(mqtt_client, 'telemetry/heater', json.dumps(heater.current.state()))
+        state = heater.current.state()
+        post_message(mqtt_client, 'telemetry/heater', json.dumps(state))
+        history.record(history.fields_of('heater', state))
     return True
 
 def run_thermostat(mqtt_client, saddle_heater):
@@ -73,21 +75,43 @@ def run_thermostat(mqtt_client, saddle_heater):
     return True
 
 def telemetry(mqtt_client, modem_watcher, pijuice):
-    # Offline, only what the history keeps is read (pi_tracker/history.py)
+    """A telemetry round: the alarm, the heater, the modem and the PiJuice go out, and the history keeps what it
+    wants of them (pi_tracker/history.py). Offline, only that is read."""
     keeper = history.current
     if keeper is not None and not mqtt_client.is_connected():
-        keeper.record(read_fields(keeper.fields, modem_watcher, pijuice))
+        names = _this_round(keeper.wanted())
+        if names:
+            history.record(read_fields(names, modem_watcher, pijuice))
         return True
     if keeper is not None:
         keeper.back_online(mqtt_client)  # an outage that just ended is older than this round, so first
-    # The alarm and heater states first: they matter most, and a failed PiJuice read below mustn't hold them back.
-    # The heater's only while the bike battery may be on: off, it can't heat, and its pause went out once.
-    post_message(mqtt_client, 'telemetry/alarm_state', alarm.current.state)
-    if heater.current is not None and not bike_power.is_off():
-        post_message(mqtt_client, 'telemetry/heater', json.dumps(heater.current.state()))
-    post_message(mqtt_client, 'telemetry/modem', json.dumps(get_modem_stats_sync(modem_watcher.modem)))
-    post_message(mqtt_client, 'telemetry/power_management', json.dumps(get_power_management_stats_sync(pijuice)))
+    values = {}
+    try:
+        # The alarm and heater states first: they matter most, and a failed PiJuice read below mustn't hold them
+        # back. The heater's only while the bike battery may be on: off, it can't heat, and its pause went out once.
+        values['alarm_state'] = alarm.current.state
+        post_message(mqtt_client, 'telemetry/alarm_state', alarm.current.state)
+        if heater.current is not None and not bike_power.is_off():
+            state = heater.current.state()
+            post_message(mqtt_client, 'telemetry/heater', json.dumps(state))
+            values.update(history.fields_of('heater', state))
+        modem = get_modem_stats_sync(modem_watcher.modem)
+        post_message(mqtt_client, 'telemetry/modem', json.dumps(modem))
+        values.update(history.fields_of('modem', modem))
+        power_management = get_power_management_stats_sync(pijuice)
+        post_message(mqtt_client, 'telemetry/power_management', json.dumps(power_management))
+        values.update(history.fields_of('power_management', power_management))
+    finally:
+        history.record(values)  # what went out, also when a read on the way failed
     return True
+
+def _this_round(names):
+    """Those of `names` that a telemetry round sends: the alarm state, the modem's and the PiJuice's, and the
+    heater's while the bike battery may be on. The bike battery and the thermistors go out on their own."""
+    sources = {'', 'modem', 'power_management'}
+    if heater.current is not None and not bike_power.is_off():
+        sources.add('heater')
+    return [name for name in names if name.rpartition('.')[0] in sources]
 
 def get_power_management_stats_sync(pijuice, keys=tuple(POWER_MANAGEMENT)):
     """The PiJuice's `keys` (all of telemetry/power_management by default): each its value, or its error."""
@@ -95,7 +119,8 @@ def get_power_management_stats_sync(pijuice, keys=tuple(POWER_MANAGEMENT)):
             for key in keys}
 
 def read_fields(names, modem_watcher, pijuice):
-    """This round's values of `names` (from FIELDS), each read once: None for what couldn't be read."""
+    """This round's values of `names` (a telemetry round's FIELDS), each read once: None for what couldn't be
+    read."""
     wanted = {}
     for name in names:
         source, _, key = name.rpartition('.')
@@ -121,9 +146,9 @@ def _read_source(source, keys, modem_watcher, pijuice):
         return get_power_management_stats_sync(pijuice, keys)
     if source == 'modem':
         return get_modem_stats_sync(modem_watcher.modem)
-    if source == 'heater':
-        return heater.current.state() if heater.current is not None else None
-    return latest.get(source)  # the bike battery and the thermistors: their latest reading
+    if source == 'heater' and heater.current is not None:
+        return heater.current.state()
+    return None
 
 def check_if_power_management_error_exist(reply):
     if "error" not in reply:

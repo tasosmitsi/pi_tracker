@@ -1,8 +1,9 @@
 import json
 import unittest
+from unittest import mock
 
-from pi_tracker import latest
-from pi_tracker.sensor_loop import LATEST_MAX_AGE_S, SensorLoop
+from pi_tracker import history
+from pi_tracker.sensor_loop import SensorLoop
 from pi_tracker.sensors import thermistor
 
 PRESSURE = {'pressure_hPa': 1017.37, 'temperature_C': 28.74}
@@ -161,18 +162,20 @@ class SensorLoopTest(unittest.TestCase):
                          ['telemetry/thermistor/AIN0', 'telemetry/thermistor/AIN1', 'telemetry/thermistor/AIN2'])
         self.assertIn('Thermistor: AIN3 at 3280.0 mV, open or shorted?', logs.output[-1])
 
-    def test_every_adc_read_leaves_its_thermistors_for_the_history(self):
-        latest._readings.clear()
-        self.addCleanup(latest._readings.clear)
-        self.adc = FakeSensor(dict(ADC, AIN3=3280.0))  # AIN3 open
-        with self.assertLogs('pi_tracker.sensor_loop', 'DEBUG'):
-            self.sensor_loop().read_all()
+    def test_each_thermistor_message_goes_to_the_history_too(self):
+        self.adc = FakeSensor(dict(ADC, AIN3=3280.0))  # AIN3 open: it doesn't go out, so the history gets nothing
+        recorded = []
+        with mock.patch.object(history, 'record', recorded.append), \
+                self.assertLogs('pi_tracker.sensor_loop', 'DEBUG'):
+            sensor_loop = self.sensor_loop()
+            sensor_loop.read_all()
+            sensor_loop.read_all()  # too soon to go out again, so nothing for the history either
         published = dict(self.published)
-        for channel in ('AIN0', 'AIN1', 'AIN2'):
-            self.assertEqual(latest.get('thermistor.' + channel), published['telemetry/thermistor/' + channel])
-        self.assertIsNone(latest.get('thermistor.AIN3'))
-        self.assertIn('thermistor.AIN3', latest._readings)
-        self.assertEqual(latest._readings['thermistor.AIN0'][2], LATEST_MAX_AGE_S)
+        self.assertEqual(recorded, [history.fields_of('thermistor.' + channel,
+                                                      published['telemetry/thermistor/' + channel])
+                                    for channel in ('AIN0', 'AIN1', 'AIN2')])
+        self.assertEqual(list(recorded[0]), ['thermistor.AIN0.temperature_c', 'thermistor.AIN0.voltage_v',
+                                             'thermistor.AIN0.resistance_ohm'])
 
     def test_every_adc_read_hands_its_thermistors_on(self):
         self.adc = FakeSensor(dict(ADC, AIN0=3280.0), I2C_ERROR)  # AIN0 just under the 3V3 rail, then a failed read
