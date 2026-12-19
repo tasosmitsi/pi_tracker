@@ -17,11 +17,11 @@ mqtt:
   will_delay_s: 30             # status goes offline only after this long without a connection
 
 intervals:
-  telemetry_s: 5               # whole seconds
+  telemetry_s: 60              # whole seconds
   button_poll_s: 2             # whole seconds
-  bike_battery_s: 1            # whole seconds; the INA228 on the bike battery
+  bike_battery_s: 3            # whole seconds; the INA228 on the bike battery
   thermostat_s: 1              # whole seconds; the saddle heater's thermostat
-  sensor_loop_s: 0.5
+  sensor_loop_s: 1
 
 log:
   level: INFO                  # DEBUG also shows the sensor readings; PI_TRACKER_LOG_LEVEL overrides this
@@ -32,8 +32,8 @@ state:
   directory: ~/.local/state/pi_tracker   # alarm state etc.; outside the repo so autosync can't delete it
 
 heater:
-  setpoint_c: 45               # heater_on holds the hottest thermistor here: the FET goes off at this...
-  hysteresis_c: 1              # ...and on again this far below it
+  setpoint_c: 52               # heater_on holds the hottest thermistor here: the FET goes off at this...
+  hysteresis_c: 0.5              # ...and on again this far below it
   cutoff_c: 55                 # however it was switched on, the heater goes off completely at this
 
 bike_battery:                  # the INA228's voltage says whether the bike battery is on
@@ -43,10 +43,15 @@ bike_battery:                  # the INA228's voltage says whether the bike batt
   post_while_off_s: 300        # while it's off, telemetry/bike_battery goes out this often; the heater and thermistors not at all
 
 history:                       # telemetry saved to disk, a file a day; README.md, History
-  enabled: false               # true: all the time; false: only during an outage
+  enabled: true               # true: all the time; false: only during an outage
   fields:                      # the telemetry topic without telemetry/, slashes as dots, then the field
-    - bike_battery.current_a
     - power_management.battery_current
+    - power_management.battery_voltage
+    - power_management.io_current
+    - power_management.io_voltage
+    - modem.power_state
+    - modem.signal_quality
+
   max_file_mb: 50              # past this, the day goes on in a next file
   keep_days: 30                # older days are compressed into <state.directory>/history/archive
   part_readings: 2000          # send_history: readings per message, on history/saved
