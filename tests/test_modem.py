@@ -1,5 +1,7 @@
+import gc
 import types
 import unittest
+import weakref
 from unittest import mock
 
 from pi_tracker.net import modem as modem_module
@@ -136,6 +138,17 @@ class ModemWatcherTest(unittest.TestCase):
             manager.start_modemmanager()
             manager.add(FakeObject(0))
         self.assertIn('ModemManager is running', logs.output[0])
+        self.assertIsNotNone(watcher.modem)
+
+    def test_the_manager_is_kept(self):
+        # Freed, libmm-glib's manager takes its D-Bus signals with it: the modem's
+        # properties freeze at their first values and resets go unnoticed
+        manager = FakeManager(FakeObject(0))
+        watcher = watching(manager)
+        kept = weakref.ref(manager)
+        del manager
+        gc.collect()
+        self.assertIsNotNone(kept())
         self.assertIsNotNone(watcher.modem)
 
     def test_without_libmm_glib_the_app_runs_without_a_modem(self):

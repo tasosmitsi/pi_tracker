@@ -25,6 +25,7 @@ class ModemWatcher:
         self.modem = None
         self.location = None
         self._path = None
+        self._manager = None
 
     def start(self, manager=None):
         """Connect to ModemManager and pick a modem. Never raises: the app runs on without one.
@@ -36,6 +37,9 @@ class ModemWatcher:
                 manager = _connect()
                 if manager is None:
                     return
+            # Kept: once freed, the manager takes its D-Bus signals with it. The modem's
+            # properties would freeze at their first values and resets would go unnoticed
+            self._manager = manager
             # Signals arrive on the GLib main loop, like the telemetry timer that reads self.modem
             manager.connect('object-added', self._on_added)
             manager.connect('object-removed', self._on_removed)
