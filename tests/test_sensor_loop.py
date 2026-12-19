@@ -6,9 +6,6 @@ from pi_tracker import history
 from pi_tracker.sensor_loop import SensorLoop
 from pi_tracker.sensors import thermistor
 
-PRESSURE = {'pressure_hPa': 1017.37, 'temperature_C': 28.74}
-LIGHT = {'R': 253, 'G': 251, 'B': 196, 'C': 0xbbce, 'RGB565': 0xffd8, 'RGB888': 0xfdfbc4,
-         'LUX': 415, 'CT': 4441, 'INT': 0}
 ADC = {'AIN0': 120.125, 'AIN1': 120.375, 'AIN2': 120.125, 'AIN3': 1574.625}  # from your log of 2026-11-14
 I2C_ERROR = OSError(121, 'Remote I/O error')
 
@@ -57,57 +54,50 @@ class Rounds:
 
 class SensorLoopTest(unittest.TestCase):
     def setUp(self):
-        self.pressure, self.light, self.adc = FakeSensor(PRESSURE), FakeSensor(LIGHT), FakeSensor(ADC)
+        self.adc = FakeSensor(ADC)
         self.published = []
 
     def sensor_loop(self):
-        return SensorLoop(self.pressure, self.light, self.adc,
+        return SensorLoop(self.adc,
                           publish=lambda topic, payload: self.published.append((topic, json.loads(payload))),
                           publish_every_s=5)
 
-    def test_a_failing_sensor_does_not_stop_the_others(self):
-        self.pressure = FakeSensor(I2C_ERROR)
-        with self.assertLogs('pi_tracker.sensor_loop', 'ERROR') as logs:
-            self.sensor_loop().read_all()
-        self.assertEqual((self.light.reads, self.adc.reads), (1, 1))
-        self.assertIn('LPS22HB failed', logs.output[0])
-        self.assertIn('Remote I/O error', logs.output[0])
-
-    def test_the_loop_goes_on_after_a_failure_and_logs_the_recovery(self):
-        self.light = FakeSensor(ZeroDivisionError('float division by zero'), LIGHT)
+    def test_the_loop_goes_on_after_a_failed_read_and_logs_the_recovery(self):
+        self.adc = FakeSensor(I2C_ERROR, ADC)
         with self.assertLogs('pi_tracker.sensor_loop', 'INFO') as logs:
             self.sensor_loop().run(Rounds(3), 0.5)
-        self.assertEqual((self.pressure.reads, self.light.reads, self.adc.reads), (3, 3, 3))
-        self.assertIn('TCS34725 works again after 1 failures', logs.output[-1])
+        self.assertEqual(self.adc.reads, 3)
+        self.assertIn('SGM58031 failed', logs.output[0])
+        self.assertIn('Remote I/O error', logs.output[0])
+        self.assertIn('SGM58031 works again after 1 failures', logs.output[-1])
 
-    def test_a_sensor_that_fails_to_start_is_started_again_next_round(self):
-        # Your first cold run on 2026-11-18: the LPS22HB's first I2C read failed
-        self.pressure = FakeSensor(PRESSURE, start_errors=[OSError(5, 'Input/output error')])
+    def test_an_adc_that_fails_to_start_is_started_again_next_round(self):
+        # As on your first cold run on 2026-11-18, when the first I2C read failed
+        self.adc = FakeSensor(ADC, start_errors=[OSError(5, 'Input/output error')])
         with self.assertLogs('pi_tracker.sensor_loop', 'INFO') as logs:
             self.sensor_loop().run(Rounds(2), 0.5)
-        self.assertEqual((self.pressure.starts, self.pressure.reads), (2, 1))
-        self.assertEqual((self.light.reads, self.adc.reads), (2, 2))
-        self.assertIn('LPS22HB failed', logs.output[0])
+        self.assertEqual((self.adc.starts, self.adc.reads), (2, 1))
+        self.assertIn('SGM58031 failed', logs.output[0])
         self.assertIn('Input/output error', logs.output[0])
-        self.assertIn('LPS22HB works again after 1 failures', logs.output[-1])
+        self.assertIn('SGM58031 works again after 1 failures', logs.output[-1])
 
     def test_on_round_is_called_after_every_round(self):
         rounds = []
-        sensor_loop = SensorLoop(self.pressure, self.light, self.adc, publish=lambda topic, payload: None,
+        sensor_loop = SensorLoop(self.adc, publish=lambda topic, payload: None,
                                  publish_every_s=5, on_round=lambda: rounds.append(self.adc.reads))
         sensor_loop.run(Rounds(3), 0.5)
         self.assertEqual(rounds, [1, 2, 3])  # each time after the round's reads
 
     def test_while_the_thermistors_are_paused_the_adc_is_left_alone(self):
-        # The bike battery is off: the heater can't use them, and the other sensors carry on
+        # The bike battery is off: the heater can't use them
         paused = [True]
         rounds = []
-        sensor_loop = SensorLoop(self.pressure, self.light, self.adc,
+        sensor_loop = SensorLoop(self.adc,
                                  publish=lambda topic, payload: self.published.append(topic),
                                  publish_every_s=5, on_round=lambda: rounds.append(1),
                                  thermistors_paused=lambda: paused[0])
         sensor_loop.run(Rounds(3), 0.5)
-        self.assertEqual((self.pressure.reads, self.light.reads, self.adc.starts, self.adc.reads), (3, 3, 0, 0))
+        self.assertEqual((self.adc.starts, self.adc.reads), (0, 0))
         self.assertEqual(len(rounds), 3)  # the watchdog is still fed
         self.assertEqual(self.published, [])
         paused[0] = False
@@ -115,18 +105,22 @@ class SensorLoopTest(unittest.TestCase):
         self.assertEqual((self.adc.starts, self.adc.reads), (1, 1))
         self.assertIn('telemetry/thermistor/AIN3', self.published)
 
-    def test_each_sensor_is_started_once(self):
+    def test_the_adc_is_started_once(self):
         self.sensor_loop().run(Rounds(3), 0.5)
-        self.assertEqual((self.pressure.starts, self.light.starts, self.adc.starts), (1, 1, 1))
+        self.assertEqual((self.adc.starts, self.adc.reads), (1, 3))
 
-    def test_the_started_sensors_are_shut_down_when_the_loop_ends(self):
-        self.light = FakeSensor(LIGHT, start_errors=[I2C_ERROR] * 5)  # doesn't start in 2 rounds
+    def test_the_adc_is_shut_down_when_the_loop_ends(self):
+        self.sensor_loop().run(Rounds(2), 0.5)
+        self.assertTrue(self.adc.shut_down)
+
+    def test_an_adc_that_never_started_is_not_shut_down(self):
+        self.adc = FakeSensor(ADC, start_errors=[I2C_ERROR] * 5)  # doesn't start in 2 rounds
         with self.assertLogs('pi_tracker.sensor_loop', 'ERROR'):
             self.sensor_loop().run(Rounds(2), 0.5)
-        self.assertEqual((self.pressure.shut_down, self.light.shut_down, self.adc.shut_down), (True, False, True))
+        self.assertFalse(self.adc.shut_down)
 
     def test_a_repeated_error_is_logged_once_then_after_10_failures(self):
-        self.light = FakeSensor(I2C_ERROR)
+        self.adc = FakeSensor(I2C_ERROR)
         with self.assertLogs('pi_tracker.sensor_loop', 'ERROR') as logs:
             self.sensor_loop().run(Rounds(10), 0.5)
         self.assertEqual(len(logs.output), 2)
@@ -180,7 +174,7 @@ class SensorLoopTest(unittest.TestCase):
     def test_every_adc_read_hands_its_thermistors_on(self):
         self.adc = FakeSensor(dict(ADC, AIN0=3280.0), I2C_ERROR)  # AIN0 just under the 3V3 rail, then a failed read
         handed = []
-        sensor_loop = SensorLoop(self.pressure, self.light, self.adc, publish=lambda topic, payload: None,
+        sensor_loop = SensorLoop(self.adc, publish=lambda topic, payload: None,
                                  publish_every_s=5, on_thermistors=handed.append)
         sensor_loop.read_all()
         with self.assertLogs('pi_tracker.sensor_loop', 'ERROR'):

@@ -13,9 +13,7 @@ from pi_tracker.net.mqtt import mqtt_ini, mqtt_stop, post_message
 from pi_tracker.sensor_loop import SensorLoop
 from pi_tracker.sensors.i2c_bus import I2CBusManager
 from pi_tracker.sensors.ina228 import INA228
-from pi_tracker.sensors.lps22hb import LPS22HB
 from pi_tracker.sensors.sgm58031 import SGM58031
-from pi_tracker.sensors.tcs34725 import TCS34725
 from pi_tracker.telemetry import FIELDS, post_bike_battery, run_thermostat, telemetry
 from pi_tracker.workers import StoppableRestartableGiThread, run_with_main_loop
 
@@ -23,6 +21,8 @@ log = logging.getLogger('main')
 
 CONFIG_FILE = 'config.yml'
 
+# The Sense HAT's SHTC3, LPS22HB and TCS34725 aren't read, as nothing uses them;
+# their drivers are in pi_tracker/sensors/
 SHTC3_I2C_ADDRESS   = 0x70
 LPS22HB_I2C_ADDRESS = 0x5C
 TCS34725_I2C_ADDRESS = 0x29
@@ -34,11 +34,9 @@ def sensor_worker(mqtt_client, watchdog, stop_event):
     """The worker thread: the sensor loop, until stop_event is set. Everything else is set up by main()."""
     intervals = settings.current.intervals
     with I2CBusManager(smbus2, 1) as bus:
-        # The loop starts the sensors itself. One that fails to start or to read
-        # is skipped for that round and tried again; see pi_tracker/sensor_loop.py
-        sensor_loop = SensorLoop(LPS22HB(bus, LPS22HB_I2C_ADDRESS),
-                                 TCS34725(bus, TCS34725_I2C_ADDRESS),
-                                 SGM58031(bus, SGM_I2C_ADDRESS),
+        # The loop starts the ADC itself, and if it fails to start or to read,
+        # tries again next round; see pi_tracker/sensor_loop.py
+        sensor_loop = SensorLoop(SGM58031(bus, SGM_I2C_ADDRESS),
                                  publish=functools.partial(post_message, mqtt_client),
                                  publish_every_s=intervals.telemetry_s,
                                  on_round=watchdog.round_done if watchdog else None,

@@ -217,7 +217,7 @@ aren't installed.
       telemetry.py       the telemetry callbacks and the stats they publish
       history.py         telemetry kept as it goes out: saved to a file a day, and in memory while offline
       system_state.py    the tracker's state: alarm, link, bike battery
-      sensor_loop.py     starts and reads the sensors; one that fails is tried again next round
+      sensor_loop.py     reads the thermistors on the ADC; a failed start or read is tried again next round
       workers.py         the GLib timer wrapper, and running the worker threads until SIGINT/SIGTERM
       failure_log.py     logs a job that keeps failing without flooding the log
       systemd.py         tells systemd the app is ready, and feeds its watchdog
@@ -230,9 +230,9 @@ aren't installed.
         base.py          base class for the I2C sensor drivers
         i2c_bus.py       the shared I2C bus
         ina228.py        power monitor on the bike battery (Matek I2C-INA-BM)
-        lps22hb.py       pressure and temperature
+        lps22hb.py       pressure and temperature (not read: nothing uses it)
         sgm58031.py      4-channel ADC
-        tcs34725.py      colour and light
+        tcs34725.py      colour and light (not read: nothing uses it)
         shtc3.py         humidity and temperature (not working yet)
         thermistor.py    NTC maths: ADC voltage to temperature
     tests/               unit tests, no hardware needed

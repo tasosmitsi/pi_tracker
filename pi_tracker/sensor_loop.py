@@ -1,11 +1,9 @@
 """
-The sensor loop: starts the Sense HAT sensors, reads them in turn, logs the
-readings at DEBUG, and publishes the thermistors, which the history keeps
+The sensor loop: starts the Sense HAT's ADC, reads the thermistors on it,
+logs the readings at DEBUG, and publishes them, which the history keeps
 (pi_tracker/history.py).
 
-A sensor that fails to start or to read is logged and skipped for that
-round. The other sensors carry on, and the failed one is tried again in the
-next round.
+A failed start or read is logged, and tried again in the next round.
 """
 import json
 import logging
@@ -31,7 +29,7 @@ class _Step:
 
 
 class SensorLoop:
-    """Starts and reads each sensor once per round. `publish(topic, payload)` sends an MQTT message.
+    """Starts the ADC and reads its thermistors once per round. `publish(topic, payload)` sends an MQTT message.
 
     `on_round()`, if given, is called after every round (the systemd watchdog uses it).
     `on_thermistors(readings)`, if given, gets every ADC read's thermistors: channel -> °C,
@@ -40,13 +38,8 @@ class SensorLoop:
     (the bike battery is off, so the heater can't use them).
     """
 
-    def __init__(self, pressure, light, adc, publish, publish_every_s, on_round=None, on_thermistors=None,
-                 thermistors_paused=None):
-        self._steps = [
-            _Step('LPS22HB', pressure, self._read_pressure),
-            _Step('TCS34725', light, self._read_light),
-            _Step('SGM58031', adc, self._read_adc, paused=thermistors_paused),
-        ]
+    def __init__(self, adc, publish, publish_every_s, on_round=None, on_thermistors=None, thermistors_paused=None):
+        self._steps = [_Step('SGM58031', adc, self._read_adc, paused=thermistors_paused)]
         self._publish = publish
         self._publish_every_s = publish_every_s
         self._on_round = on_round
@@ -85,15 +78,6 @@ class SensorLoop:
                     step.sensor.shutdown()
                 except Exception as e:
                     log.warning("%s didn't shut down cleanly: %s", step.name, e)
-
-    def _read_pressure(self, sensor):
-        log.debug("LPS22HB %s", sensor.read_data())
-
-    def _read_light(self, sensor):
-        data = sensor.read_data()
-        log.debug("TCS34725 R: %d G: %d B: %d C: %#x RGB565: %#x RGB888: %#x LUX: %d CT: %dK INT: %d",
-                  data['R'], data['G'], data['B'], data['C'], data['RGB565'],
-                  data['RGB888'], data['LUX'], data['CT'], data['INT'])
 
     def _read_adc(self, sensor):
         adc = sensor.read_data()
