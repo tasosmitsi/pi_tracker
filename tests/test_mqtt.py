@@ -108,6 +108,13 @@ class TopicsFollowTheSettingsTest(MqttTestCase):
         self.assertEqual(alarm.current.state, alarm.DISARMED)
         self.assertEqual(self.client.published[0][0], 'bike1/errors')
 
+    def test_commands_below_the_command_topic_are_rejected(self):
+        # The subscription is command/#, so these arrive too
+        with self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
+            self.mqtt.on_message(self.client, None, FakeMessage('bike1/command/alarm', 'arm_alarm'))
+        self.assertEqual(alarm.current.state, alarm.DISARMED)
+        self.assertIn('Unknown topic', self.client.published[0][1])
+
     def test_subscribes_under_the_configured_client_id(self):
         self.mqtt.on_connect(self.client, None, NEW_SESSION, SUCCESS, None)
         self.assertEqual(self.client.subscribed, [('bike1/command/#', 1)])  # QoS 1, so the broker queues commands
@@ -151,6 +158,13 @@ class HeaterCommandsTest(MqttTestCase):
         self.assertEqual(heater.current.state(), {'relay': 0, 'fet': 0, 'thermostat': 0, 'paused': 0})
         self.assertEqual([topic for topic, *rest in self.client.published], ['bike1/errors'])
 
+    def test_every_heater_command_refuses_a_retained_copy(self):
+        heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
+        for command in ('heater_on', 'heater_off', 'heater_relay_on', 'heater_relay_off', 'heater_fet_on', 'heater_fet_off'):
+            with self.subTest(command), self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
+                self.send(command, retain=True)
+        self.assertEqual([topic for topic, *rest in self.client.published], ['bike1/errors'] * 6)
+
     def test_without_a_heater_the_commands_answer_with_an_error(self):
         with self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
             self.send('heater_relay_on')
@@ -181,6 +195,72 @@ class HeaterCommandsTest(MqttTestCase):
         heater.current = heater.SaddleHeater(FakeOutput(), FakeOutput())
         self.send('arm_alarm')
         self.assertEqual(self.published_states(), ['{"relay": 0, "fet": 0, "thermostat": 0, "paused": 0}'])  # only reported
+
+
+class CommandDispatchTest(MqttTestCase):
+    """Any command, through the table in pi_tracker/commands.py."""
+
+    def setUp(self):
+        super().setUp()
+        from pi_tracker import commands
+        self.commands = commands
+        self.runs = []
+        table = {
+            'echo': commands.Command(lambda mqtt_client, *args: self.runs.append(args), '[A] [B]'),
+            'refuse': commands.Command(self.refuse),
+            'once': commands.Command(lambda mqtt_client: self.runs.append(()), retained=False),
+        }
+        patcher = mock.patch.dict(commands.COMMANDS, table)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def refuse(self, mqtt_client):
+        raise self.commands.CommandError("it can't today.")
+
+    def send(self, payload, retain=False):
+        self.mqtt.on_message(self.client, None, FakeMessage('bike1/command', payload, retain=retain))
+
+    def errors(self):
+        return [payload for topic, payload, qos, retain in self.client.published if topic == 'bike1/errors']
+
+    def test_the_arguments_reach_the_command_and_the_errors_are_cleared(self):
+        self.send('echo  one two')
+        self.assertEqual(self.runs, [('one', 'two')])
+        self.assertEqual(self.errors(), [''])
+
+    def test_spaces_and_a_line_break_around_a_command_are_fine(self):
+        self.send(' arm_alarm\n')
+        self.assertEqual(alarm.current.state, alarm.ARMED)
+
+    def test_too_many_arguments_are_refused_and_nothing_runs(self):
+        with self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
+            self.send('echo 1 2 3')
+            self.send('arm_alarm now')
+        self.assertEqual(self.runs, [])
+        self.assertEqual(alarm.current.state, alarm.DISARMED)
+        self.assertEqual(self.errors(), [
+            'Received message: echo 1 2 3 from topic: bike1/command, but echo takes [A] [B].',
+            'Received message: arm_alarm now from topic: bike1/command, but arm_alarm takes no arguments.'])
+
+    def test_a_command_that_refuses_says_why_on_errors(self):
+        with self.assertLogs('pi_tracker.net.mqtt', 'WARNING') as logs:
+            self.send('refuse')
+        self.assertEqual(self.errors(), ["Received message: refuse from topic: bike1/command, but it can't today."])
+        self.assertIn("but it can't today.", logs.output[0])
+        self.assertEqual(len(self.client.published), 1)  # no states, and the error stays
+
+    def test_a_retained_copy_runs_only_where_the_table_allows_it(self):
+        self.send('echo', retain=True)
+        with self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
+            self.send('once', retain=True)
+        self.assertEqual(self.runs, [()])
+        self.assertIn('retained, so ignored', self.errors()[-1])
+
+    def test_an_empty_or_unknown_command_is_refused(self):
+        with self.assertLogs('pi_tracker.net.mqtt', 'WARNING'):
+            self.send('')
+            self.send('make_coffee')
+        self.assertEqual([e.rsplit(', ', 1)[1] for e in self.errors()], ['Unknown command.', 'Unknown command.'])
 
 
 class ConnectionTest(MqttTestCase):

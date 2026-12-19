@@ -35,7 +35,10 @@ enabling it is up to you:
   make the venv with `--system-site-packages`.
 
 ## Commands
-Publish them to `<client_id>/command` (`pi0w/command`) with QoS 1, not retained:
+Publish them to `<client_id>/command` (`pi0w/command`) with QoS 1, not retained.
+Arguments, for a command that takes any, follow its name, separated by spaces.
+Every command is defined in `pi_tracker/commands.py`; a new one goes there and
+in this table (a test checks that the two match).
 
 | Command | What it does |
 |---|---|
@@ -145,6 +148,7 @@ aren't installed.
     pi_tracker/
       alarm.py           alarm state, saved to alarm.json on every change
       actions.py         what the commands do: arm and disarm, switch the heater
+      commands.py        every command: its name, what it runs, its arguments
       heater.py          the saddle heater: relay and FET on the Sense HAT's P1 and P0, and its thermostat
       button.py          PiJuice SW1: a single press arms
       telemetry.py       the telemetry callbacks and the stats they publish

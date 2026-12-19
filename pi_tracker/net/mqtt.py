@@ -9,8 +9,7 @@ from paho.mqtt.enums import MQTTProtocolVersion
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 
-from pi_tracker import alarm, heater, settings
-from pi_tracker.actions import arm_alarm, disarm_alarm, switch_heater_fet, switch_heater_relay, switch_heater_thermostat
+from pi_tracker import alarm, commands, heater, settings
 from pi_tracker.failure_log import FailureLog
 
 log = logging.getLogger(__name__)
@@ -112,60 +111,30 @@ def post_message(mqtt_client, publish_topic, publish_message):
     except Exception as e:
         log.warning("Publishing to %s failed: %s", publish_topic, e)
 
-# The saddle heater's commands: what they switch, on or off
-HEATER_COMMANDS = {
-    'heater_relay_on': (switch_heater_relay, True),
-    'heater_relay_off': (switch_heater_relay, False),  # the FET goes off first
-    'heater_fet_on': (switch_heater_fet, True),
-    'heater_fet_off': (switch_heater_fet, False),
-    'heater_on': (switch_heater_thermostat, True),
-    'heater_off': (switch_heater_thermostat, False),
-}
-
-# Callback function for when a message is received
 def on_message(client, userdata, msg):
-    client_id = settings.current.mqtt.client_id
-    subscribe_topics = [
-        client_id + "/command"
-    ]
-
-    # do something to filter incoming messages and call the necessary functions
-    # Decode the message payload
+    """Runs a command from <client_id>/command. pi_tracker/commands.py has them all."""
     message = msg.payload.decode()
     log.info("Received message: %s from topic: %s, with qos: %s", message, msg.topic, msg.qos)
-    
-    # Filter incoming messages based on the topic
-    if msg.topic not in subscribe_topics:
-        log.warning("Received message: %s from topic: %s, Unknown topic, message ignored.", message, msg.topic)
-        post_message(client,'errors', f"Received message: {message} from topic: {msg.topic}, Unknown topic, message ignored.")
+    if msg.topic != settings.current.mqtt.client_id + "/command":
+        _refuse(client, msg, "Unknown topic, message ignored.")
         return
 
-    # Filter incoming messages based on the message and topic
-    if msg.topic == client_id + "/command" and message == "disarm_alarm":
-        disarm_alarm()
-    elif msg.topic == client_id + "/command" and message == "arm_alarm":
-        arm_alarm()
-    elif msg.topic == client_id + "/command" and message in HEATER_COMMANDS:
-        # A retained command comes back on every reconnect: after a restart it would switch the heater on again
-        if msg.retain:
-            log.warning("Received message: %s from topic: %s, retained, so ignored.", message, msg.topic)
-            post_message(client,'errors', f"Received message: {message} from topic: {msg.topic}, retained, so ignored. Clear it on the broker.")
-            return
-        switch, on = HEATER_COMMANDS[message]
-        try:
-            found = switch(on)
-        except heater.BikeBatteryOff as e:
-            log.warning("Received message: %s from topic: %s, but %s", message, msg.topic, e)
-            post_message(client,'errors', f"Received message: {message} from topic: {msg.topic}, but {e}")
-            return
-        if not found:
-            log.warning("Received message: %s from topic: %s, but there's no saddle heater.", message, msg.topic)
-            post_message(client,'errors', f"Received message: {message} from topic: {msg.topic}, but there's no saddle heater (its pins couldn't be claimed at start-up).")
-            return
-    # add more else if here
-    else:
-        log.warning("Received message: %s from topic: %s, Unknown command.", message, msg.topic)
-        post_message(client,'errors', f"Received message: {message} from topic: {msg.topic}, Unknown command.")
+    name, *args = message.split() or ['']
+    command = commands.COMMANDS.get(name)
+    if command is None:
+        _refuse(client, msg, "Unknown command.")
+        return
+    if msg.retain and not command.retained:
+        _refuse(client, msg, "retained, so ignored. Clear it on the broker.")
+        return
+    problem = command.check(args)
+    if problem:
+        _refuse(client, msg, f"but {name} {problem}.")
+        return
+    try:
+        command.run(client, *args)
+    except commands.CommandError as e:
+        _refuse(client, msg, f"but {e}")
         return
 
     # post the new states back immediately
@@ -174,7 +143,13 @@ def on_message(client, userdata, msg):
         post_message(client,'telemetry/heater', json.dumps(heater.current.state()))
     # clear the errors by posting empty string
     post_message(client,'errors', f"")
-    return
+
+
+def _refuse(client, msg, why):
+    """A command that isn't carried out: logged, and why goes out on errors."""
+    text = f"Received message: {msg.payload.decode()} from topic: {msg.topic}, {why}"
+    log.warning("%s", text)
+    post_message(client, 'errors', text)
 
 def on_connect(client, userdata, flags, reason_code, properties):
     cfg = settings.current.mqtt
