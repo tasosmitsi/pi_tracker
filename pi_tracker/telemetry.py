@@ -6,6 +6,7 @@ from pi_tracker.failure_log import FailureLog
 from pi_tracker.net.modem import get_modem_stats_sync
 from pi_tracker.net.mqtt import post_message
 from pi_tracker.sensors import thermistor
+from pi_tracker.tracking import gps
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ FIELDS = (
                                               'temperature_c'))
     + tuple(f'thermistor.{channel}.{key}' for channel in thermistor.CHANNELS
             for key in ('temperature_c', 'voltage_v', 'resistance_ohm'))
+    + tuple('gps.' + key for key in gps.FIELDS)
 )
 
 _history_failures = {}  # source -> FailureLog: one that keeps failing doesn't flood the log

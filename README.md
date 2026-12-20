@@ -47,6 +47,7 @@ in this table (a test checks that the two match).
 | `heater_on`, `heater_off` | the saddle heater's thermostat: `heater_on` switches the relay on and holds the hottest thermistor at 45 °C with the MOSFET; `heater_off` switches the MOSFET off, then the relay |
 | `heater_relay_on`, `heater_relay_off` | by hand: the saddle heater's relay, on P1 of the Sense HAT (B), on while P1 is high (the relay board's jumpers on H). Off switches the FET off first |
 | `heater_fet_on`, `heater_fet_off` | by hand: the saddle heater's MOSFET, on P0, fully on or off |
+| `gps_on`, `gps_off` | switches the modem's GNSS on (and keeps it on) or off, until the next restart; see GPS |
 | `list_history [FROM] [TO]` | lists the history's day files (all, without FROM) on `history/list`; see History |
 | `send_history FROM [TO]` | sends the saved readings from FROM to TO on `history/saved`, in parts; see History |
 
@@ -89,6 +90,84 @@ in this table (a test checks that the two match).
   copy the broker keeps, and hands out again on every reconnect, is ignored.
 - A command sent while the tracker is offline still arrives when it reconnects,
   so don't switch the heater on while `pi0w/status` says `offline`.
+
+## GPS
+The modem's GNSS, through ModemManager. With `gps.enabled` (on in `config.yml`)
+the tracker switches it on at start-up and keeps it on, also after a modem reset
+or a switch-off by hand; `gps_on` and `gps_off` switch it until the next restart.
+Every `intervals.gps_s` (10 s) what it sees goes out on `telemetry/gps`, fix or not:
+
+    {"fix": true, "time": "2026-12-19T15:52:41Z", "age_s": 0.6,
+     "latitude": 48.1173, "longitude": 11.516667, "altitude_m": 545.4,
+     "speed_kmh": 0.0, "course_deg": null, "fix_type": 3, "satellites_used": 8,
+     "hdop": 0.9, "pdop": 1.6, "vdop": 1.3, "error_h_m": 4.2, "error_v_m": 7.5, "on_s": 47,
+     "cell": {"operator": "20404", "lac": 0, "tac": 1234, "cell_id": 5678901},
+     "in_view": {"gps": [[26, 62, 284, 44], [25, 18, 123, null]], "glonass": [[79, 55, 313, 38]]}}
+
+- `fix` is the receiver's own verdict, and a generous one: 2 or 3 satellites,
+  an HDOP of 500 and an altitude of −5 km still count. Judge a fix by
+  `satellites_used` (4 or more), `hdop` (under about 5) and `error_h_m`, the
+  modem's own estimate of its error in metres (Qualcomm's `$PQXFI`).
+- `time` is the fix's, in UTC, and `age_s` how old it was when read, by the Pi's
+  clock. ModemManager keeps the last sentence of each type, so when the GNSS
+  stops delivering, the last fix keeps going out with a growing `age_s`.
+- `in_view`, per system: `[id, elevation °, azimuth °, signal dB-Hz]`, with
+  `null` where the receiver doesn't know yet. Under open sky, satellites high
+  up come in at 40–50 dB-Hz.
+- `on_s`: seconds since the tracker switched the GNSS on, for time-to-first-fix
+  tests (`gps_off`, wait, `gps_on`); `null` if it was on already. The first fix
+  is logged too.
+- `cell`: the cell the modem is on, a rough position without a fix.
+- The history can keep all of it but `cell` and `in_view`: `gps.latitude` and so
+  on in `history.fields`.
+- Switching the GNSS takes ModemManager's polkit action `Device.Control`, and
+  reading it `Location`. Run as a service, outside a login session, the tracker
+  may need the rule `deploy.sh` installs for them (see Deploy). Without them the
+  error goes out on `errors`, once, and `telemetry/gps` stays quiet.
+- The GNSS stays on when the tracker stops: `gps_off` first if it should be off.
+- A message is about 0.5 kB, so every 10 s is about 4 MB a day.
+- To see it on a map: Map, below.
+
+## Map
+`map/index.html` shows where the bike is: a pin at the newest fix on
+`telemetry/gps`, a circle as wide as `error_h_m`, the trail, and the numbers
+behind them. It only listens, to `telemetry/gps` and `status`.
+
+Once, give the browser the certificates; a page can't read `certs/`:
+
+1. Bundle the client certificate with its key (it asks for a password for the
+   file), and import `certs/client.p12` among your own certificates (Firefox:
+   Settings, Privacy & Security, View Certificates, Your Certificates; Chrome:
+   Settings, Privacy and security, Security, Manage certificates). If the
+   import says the password is wrong, add `-legacy` to the openssl line.
+
+       openssl pkcs12 -export -in certs/client_certificate.crt \
+           -inkey certs/client_private.key -name pi_tracker -out certs/client.p12
+
+2. Trust the broker's certificate: import `certs/ca_certificate.crt` among the
+   authorities, to identify websites. The browser then trusts whatever that CA
+   signs. In Firefox, opening `https://192.168.178.203:4433/ws` once and
+   accepting the risk trusts that address alone instead.
+
+Then serve the page and open http://localhost:8000:
+
+    python3 -m http.server --bind 127.0.0.1 --directory map 8000
+
+- Not as a file: OpenStreetMap's tile servers want a Referer, which a page
+  opened from a file doesn't send. `--bind 127.0.0.1` keeps it off the LAN.
+- When the browser asks for a certificate, pick `pi_tracker`.
+- It connects where the tracker does (`mqtt` in `config.yml`). For another
+  broker or client_id: `?broker=wss://host:port/path&prefix=name`.
+- Its client id is `pi0w-map-` and a random suffix, so it never takes over the
+  tracker's connection.
+- The pin turns pale while the newest message has no fix, and a gap of over a
+  minute shows in red. The last fix stays in the browser for the next visit.
+- The certificate is the tracker's own, so the browser could send commands
+  with it too. If you can sign certificates, give the map its own, allowed
+  only to read.
+- The tiles come from OpenStreetMap, which so sees the area you look at.
+  Leaflet and MQTT.js come from unpkg.com, pinned by integrity hashes: the
+  browser refuses a changed file.
 
 ## History
 Telemetry kept with its time, each field as it goes out (or would, while
@@ -178,12 +257,14 @@ those that changed, and installs `wireguard-tools` and `nftables` if they're mis
 | From `deploy/` | To | Then |
 |---|---|---|
 | `pi-tracker/pi-tracker@.service` | `/etc/systemd/system/` | not enabled: that's yours |
+| `polkit/pi-tracker.rules` | `/etc/polkit-1/rules.d/50-pi-tracker.rules` | with your user put in: the tracker's rights to the GNSS |
 | `ssh-firewall/ssh-firewall.nft`, `.service` | `/etc/`, `/etc/systemd/system/` | enabled and loaded |
 | `wireguard/wg0.conf` (yours, not in git) | `/etc/wireguard/` | the tunnel home, enabled and started |
 | `wireguard/wg-home-check`, `.service`, `.timer` | `/usr/local/sbin/`, `/etc/systemd/system/` | the timer, enabled with the tunnel |
 
 - Run it on the Pi after a sync that changed `deploy/`; `sh deploy/deploy.sh`
-  asks sudo itself. autosync can run it after every sync: uncomment the `ssh`
+  asks sudo itself. Run it as yourself, not as root: the GPS rule is for the
+  user who runs it, as the tracker runs as you. autosync can run it after every sync: uncomment the `ssh`
   line in `autosync.sh.example`. That needs sudo without a password on the Pi.
 - With the overlay file system on, it installs nothing, since it wouldn't
   survive a reboot, and lists what's out of date instead. To install for good:
@@ -213,10 +294,12 @@ aren't installed.
     main.py              entry point: wiring and the GLib main loop
     config.yml           settings; anything left out falls back to pi_tracker/settings.py
     requirements.txt     pip packages for the venv
+    map/index.html       the map: where the bike is, in your browser (see Map)
     logs/                pi_tracker.log and its rotated copies (not in git)
     deploy/
       deploy.sh          installs the Pi's system files below
       pi-tracker/        the systemd service
+      polkit/            the tracker's rights to the modem's GNSS
       ssh-firewall/      SSH only through the tunnel or Wi-Fi
       wireguard/         the tunnel home: wg0.conf.example, and the timer that keeps it up
       pivpn-box/         for the PiVPN box: what the bike may reach at home
@@ -237,7 +320,10 @@ aren't installed.
       log_setup.py       logging to logs/pi_tracker.log, and to the terminal when run by hand
       net/
         mqtt.py          MQTT client, publishing, commands
-        modem.py         ModemManager: finds the modem and follows it, GPS on/off
+        modem.py         ModemManager: finds the modem and follows it
+      tracking/
+        gps.py           the modem's GNSS: kept on, read and published on telemetry/gps
+        nmea.py          the NMEA sentences it hands over, as one summary
       sensors/
         base.py          base class for the I2C sensor drivers
         i2c_bus.py       the shared I2C bus

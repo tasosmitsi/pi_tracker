@@ -8,6 +8,7 @@ from typing import Callable
 
 from pi_tracker import heater, history
 from pi_tracker.actions import arm_alarm, disarm_alarm, switch_heater_fet, switch_heater_relay, switch_heater_thermostat
+from pi_tracker.tracking import gps
 
 
 class CommandError(Exception):
@@ -41,6 +42,15 @@ def _heater(switch, on):
             raise CommandError(str(e)) from e
         if not found:
             raise CommandError("there's no saddle heater (its pins couldn't be claimed at start-up).")
+    return run
+
+
+def _gps(on):
+    def run(mqtt_client):
+        if gps.current is None:
+            raise CommandError("the GPS isn't running.")
+        if not gps.current.switch(on):
+            raise CommandError("there's no modem right now.")
     return run
 
 
@@ -98,6 +108,10 @@ COMMANDS = {
     'heater_relay_off': Command(_heater(switch_heater_relay, False), retained=False),  # the FET goes off first
     'heater_fet_on': Command(_heater(switch_heater_fet, True), retained=False),
     'heater_fet_off': Command(_heater(switch_heater_fet, False), retained=False),
+    # The modem's GNSS until the next restart, when gps.enabled decides again. A retained copy would switch it
+    # again on every reconnect
+    'gps_on': Command(_gps(True), retained=False),
+    'gps_off': Command(_gps(False), retained=False),
     # The history on disk. A retained copy would send it again on every reconnect
     'send_history': Command(_send_history, 'FROM [TO]', retained=False),
     'list_history': Command(_list_history, '[FROM] [TO]', retained=False),

@@ -38,6 +38,7 @@ class IntervalSettings:
     bike_battery_s: int = 1
     thermostat_s: int = 1
     sensor_loop_s: float = 0.5
+    gps_s: int = 10                     # the GNSS, read and published on telemetry/gps
 
 
 @dataclasses.dataclass(frozen=True)
@@ -90,6 +91,12 @@ class OutageSettings:
 
 
 @dataclasses.dataclass(frozen=True)
+class GpsSettings:
+    # The modem's GNSS; see pi_tracker/tracking/gps.py
+    enabled: bool = True                # on from the start; gps_on and gps_off switch it until a restart
+
+
+@dataclasses.dataclass(frozen=True)
 class Settings:
     mqtt: MqttSettings = dataclasses.field(default_factory=MqttSettings)
     intervals: IntervalSettings = dataclasses.field(default_factory=IntervalSettings)
@@ -99,6 +106,7 @@ class Settings:
     bike_battery: BikeBatterySettings = dataclasses.field(default_factory=BikeBatterySettings)
     history: HistorySettings = dataclasses.field(default_factory=HistorySettings)
     outage: OutageSettings = dataclasses.field(default_factory=OutageSettings)
+    gps: GpsSettings = dataclasses.field(default_factory=GpsSettings)
 
 
 current = Settings()

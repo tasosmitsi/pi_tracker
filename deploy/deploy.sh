@@ -1,7 +1,8 @@
 #!/bin/sh
 # Installs the Pi's system files from this folder, only those that changed:
-# the tracker's unit, the WireGuard tunnel home and the timer that keeps it
-# up, and the SSH firewall. Run it on the Pi; autosync can run it after a sync.
+# the tracker's unit and its rights to the GPS, the WireGuard tunnel home and
+# the timer that keeps it up, and the SSH firewall. Run it on the Pi; autosync
+# can run it after a sync.
 #
 # With the overlay file system on, nothing installed would survive a reboot,
 # so it only reports what's out of date. With --try it installs into the
@@ -145,6 +146,18 @@ fi
 # The tracker's own unit. Enabling it stays yours (README.md, Run as a service)
 tracker=same
 if unit "$here/pi-tracker/pi-tracker@.service"; then tracker=new; fi
+
+# The tracker's rights to the modem's GNSS, for the user it runs as: the one
+# running this. polkit picks the rule up by itself
+user=${SUDO_USER:-}
+if [ -n "$user" ] && [ "$user" != root ]; then
+    rule=$(mktemp)
+    sed "s/@USER@/$user/g" "$here/polkit/pi-tracker.rules" >"$rule"
+    put "$rule" /etc/polkit-1/rules.d/50-pi-tracker.rules 0644 || :
+    rm -f "$rule"
+else
+    warn "the GPS rule for polkit isn't installed: run this as yourself (sh $0), so it knows the tracker's user"
+fi
 
 # The SSH firewall, unless it would block the interface this session uses
 firewall=same

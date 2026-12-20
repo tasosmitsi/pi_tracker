@@ -14,6 +14,7 @@ from pi_tracker.sensors.i2c_bus import I2CBusManager
 from pi_tracker.sensors.ina228 import INA228
 from pi_tracker.sensors.sgm58031 import SGM58031
 from pi_tracker.telemetry import FIELDS, post_bike_battery, run_thermostat, telemetry
+from pi_tracker.tracking import gps
 from pi_tracker.workers import StoppableRestartableGiThread, run_with_main_loop
 
 log = logging.getLogger('main')
@@ -109,6 +110,12 @@ def main():
         if heater.current is not None:
             timers.append(StoppableRestartableGiThread(target=run_thermostat, args=(mqtt_client, heater.current)).start(intervals.thermostat_s))
 
+        # The modem's GNSS: on from the start (gps.enabled), and what it sees goes out on telemetry/gps
+        # every intervals.gps_s; gps_on and gps_off switch it. See pi_tracker/tracking/gps.py
+        gps.current = gps.Gps(functools.partial(post_message, mqtt_client), modem, on=settings.current.gps.enabled)
+        gps.current.tick()  # on now, not one interval later
+        timers.append(StoppableRestartableGiThread(target=gps.current.tick).start(intervals.gps_s))
+
         # The workers: blocking loops, each in a thread of its own; the thread takes the
         # function's name. Add more by passing them to run_with_main_loop() too.
         def sensors(stop_event):
@@ -173,12 +180,6 @@ def main():
     sys.exit(exit_code)
 
     
-    # print("Starting GPS all...")
-    # print(start_gps_all(modem_location))
-
-    # print("Stoping GPS all...")
-    # print(stop_gps_all(modem_location))
-
     # res = modem.command_sync("AT+CFUN?", 10, None)
     # print(res)
 

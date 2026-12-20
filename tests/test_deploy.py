@@ -16,7 +16,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 
 REAL_TOOLS = ['sh', 'awk', 'basename', 'cat', 'cmp', 'cut', 'date', 'dirname', 'grep', 'install',
-              'mkdir', 'sed', 'tr']
+              'mkdir', 'mktemp', 'rm', 'sed', 'tr']
 
 STUBS = {
     # Answers is-enabled and is-active from what earlier calls enabled and started
@@ -33,14 +33,14 @@ case "$1" in
 esac
 ''',
     'id': 'case "$1" in -u) echo "${STUB_UID:-0}" ;; *) echo tester ;; esac',
-    # Passwordless sudo when STUB_SUDO is set; drops SSH_CONNECTION as sudo does
+    # Passwordless sudo when STUB_SUDO is set; drops SSH_CONNECTION and sets SUDO_USER as sudo does
     'sudo': r'''
 echo "sudo $*" >> "$STUB_LOG"
 [ -n "${STUB_SUDO:-}" ] || exit 1
 shift
 [ "$1" = true ] && exit 0
 unset SSH_CONNECTION
-export STUB_UID=0
+export STUB_UID=0 SUDO_USER=tester
 exec "$@"
 ''',
     'findmnt': 'echo "${STUB_ROOT_FS:-ext4}"',
@@ -111,7 +111,7 @@ class ScriptTest(unittest.TestCase):
             path = self.bin / name
             path.write_text('#!/bin/sh\n' + body.lstrip('\n'))
             path.chmod(0o755)
-        self.env = {'PATH': str(self.bin), 'DESTDIR': str(self.root),
+        self.env = {'PATH': str(self.bin), 'DESTDIR': str(self.root), 'TMPDIR': str(tmp),
                     'STUB_LOG': str(self.log), 'STUB_STATE': str(state)}
 
     def run_script(self, script, *args, **env):
@@ -287,6 +287,27 @@ class DeployTest(ScriptTest):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'sudo -n sh {self.deploy}/deploy.sh --via usb0', self.calls())
         self.assertIn('usb0', result.stderr)  # known to the root run although sudo dropped SSH_CONNECTION
+
+    def test_the_gps_rule_names_the_user_who_runs_it(self):
+        result = self.deploy_sh(STUB_UID='1000', STUB_SUDO='yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rule = self.installed('/etc/polkit-1/rules.d/50-pi-tracker.rules')
+        self.assertEqual(rule.read_text(), (self.deploy / 'polkit/pi-tracker.rules').read_text().replace('@USER@', 'tester'))
+        self.assertEqual(self.mode('/etc/polkit-1/rules.d/50-pi-tracker.rules'), 0o644)
+        self.assertIn('deploy: installed /etc/polkit-1/rules.d/50-pi-tracker.rules', result.stdout)
+        self.assertEqual(self.deploy_sh(STUB_UID='1000', STUB_SUDO='yes').stdout, 'deploy: up to date\n')
+
+    def test_run_as_root_without_sudo_the_gps_rule_is_left_out(self):
+        result = self.deploy_sh()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.installed('/etc/polkit-1/rules.d/50-pi-tracker.rules').exists())
+        self.assertIn('the GPS rule for polkit', result.stderr)
+
+    def test_with_the_overlay_on_the_gps_rule_is_reported(self):
+        result = self.deploy_sh(STUB_ROOT_FS='overlay', SUDO_USER='tester')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('/etc/polkit-1/rules.d/50-pi-tracker.rules', result.stderr)
+        self.assertFalse(self.root.exists())
 
     def test_without_passwordless_sudo_it_stops(self):
         result = self.deploy_sh(STUB_UID='1000')

@@ -334,8 +334,10 @@ class FieldsTest(unittest.TestCase):
     def test_every_field_the_producers_give_has_a_name(self):
         from tests.test_ina228 import FakeINA228
         from tests.test_modem import FakeModem
+        from tests.test_nmea import FIX
         from pi_tracker.net import modem as modem_module
         from pi_tracker.sensors.ina228 import INA228
+        from pi_tracker.tracking import gps
         fake_mm = types.SimpleNamespace(ModemPowerState=types.SimpleNamespace(get_string=lambda state: 'on'))
         with mock.patch.object(modem_module, 'ModemManager', fake_mm):
             modem_keys = modem_module.get_modem_stats_sync(FakeModem())
@@ -344,7 +346,8 @@ class FieldsTest(unittest.TestCase):
                     + ['modem.' + key for key in modem_keys]
                     + ['heater.' + key for key in heater.SaddleHeater(FakeOutput(), FakeOutput()).state()]
                     + ['bike_battery.' + key for key in INA228(FakeINA228(), 0x45, sleep=lambda s: None).read_data()]
-                    + [f'thermistor.AIN{n}.{key}' for n in range(4) for key in ('temperature_c', 'voltage_v', 'resistance_ohm')])
+                    + [f'thermistor.AIN{n}.{key}' for n in range(4) for key in ('temperature_c', 'voltage_v', 'resistance_ohm')]
+                    + ['gps.' + key for key in gps.Gps(None, None).message(FIX) if key not in ('cell', 'in_view')])
         self.assertEqual(sorted(produced), sorted(self.telemetry.FIELDS))
 
 

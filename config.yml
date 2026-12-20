@@ -22,6 +22,7 @@ intervals:
   bike_battery_s: 3            # whole seconds; the INA228 on the bike battery
   thermostat_s: 1              # whole seconds; the saddle heater's thermostat
   sensor_loop_s: 1
+  gps_s: 60                    # whole seconds; the GNSS, read and published on telemetry/gps
 
 log:
   level: INFO                  # DEBUG also shows the sensor readings; PI_TRACKER_LOG_LEVEL overrides this
@@ -62,3 +63,6 @@ outage:                        # telemetry kept in memory while offline, sent on
   fields:
     - power_management.battery_current
   max_readings: 2000           # the newest this many
+
+gps:                           # the modem's GNSS; README.md, GPS
+  enabled: true                # on from the start; the gps_on and gps_off commands switch it until a restart

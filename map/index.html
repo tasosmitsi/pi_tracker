@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<!-- Where the bike is: a pin at the tracker's newest fix, from telemetry/gps. README.md, Map. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pi_tracker map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/mqtt@5.18.0/dist/mqtt.min.js"
+        integrity="sha384-fPaUMi3iVOFDLUr6NLsuH7txZoGCxmmPYGMA00IgHv50R98C91hlsgiFF7MR08iR" crossorigin="anonymous"></script>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { font: 13px/1.35 system-ui, sans-serif; }
+  #map { position: absolute; inset: 0; }
+  #panel { position: absolute; top: 10px; right: 10px; z-index: 1001; max-width: 340px; padding: 8px 10px;
+           background: rgba(255, 255, 255, 0.93); border-radius: 6px; box-shadow: 0 1px 5px rgba(0, 0, 0, 0.35); }
+  #panel table { border-collapse: collapse; margin: 6px 0; }
+  #panel th { text-align: left; font-weight: normal; color: #555; padding: 1px 10px 1px 0; vertical-align: top; }
+  #panel td { padding: 1px 0; }
+  .ok { color: #116329; }
+  .bad { color: #b42318; }
+  .buttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+  details pre { max-height: 40vh; overflow: auto; font-size: 11px; margin: 4px 0 0; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+  <div id="broker">Broker: connecting…</div>
+  <div id="tracker">Tracker: –</div>
+  <div id="fix">Fix: none yet</div>
+  <table>
+    <tr><th>Position</th><td id="position">–</td></tr>
+    <tr><th>Error</th><td id="error">–</td></tr>
+    <tr><th>Satellites</th><td id="satellites">–</td></tr>
+    <tr><th>HDOP</th><td id="hdop">–</td></tr>
+    <tr><th>Altitude</th><td id="altitude">–</td></tr>
+    <tr><th>Speed</th><td id="speed">–</td></tr>
+    <tr><th>Fix time</th><td id="fixtime">–</td></tr>
+    <tr><th>GNSS on for</th><td id="on">–</td></tr>
+  </table>
+  <div id="received">Last message: none yet</div>
+  <div class="buttons">
+    <label><input type="checkbox" id="follow" checked> Follow</label>
+    <button type="button" id="centre">Centre</button>
+    <button type="button" id="clear">Clear trail</button>
+  </div>
+  <details><summary>Last message</summary><pre id="raw"></pre></details>
+</div>
+<script>
+'use strict';
+// The broker and the topics' first level: config.yml's mqtt host, port, path and client_id.
+// For another, add ?broker=wss://host:port/path&prefix=name to the page's address
+const params = new URLSearchParams(location.search);
+const BROKER = params.get('broker') || 'wss://192.168.178.203:4433/ws';
+const PREFIX = params.get('prefix') || 'pi0w';
+const TRAIL_MAX = 1000;                  // fixes on the trail: close to 3 hours at 10 s
+const QUIET_S = 60;                      // longer without a message is shown in red
+const SAVED = 'pi_tracker.map.last';     // the last fix, in localStorage, for the next visit
+const BLUE = '#1f6feb';
+const HINT = " Is the broker's CA trusted, and your certificate imported? README.md, Map.";
+
+const $ = (id) => document.getElementById(id);
+const finite = (v) => typeof v === 'number' && isFinite(v);
+const num = (v, digits, unit) => finite(v) ? v.toFixed(digits) + unit : '–';
+
+function show(id, text, state) {
+  $(id).textContent = text;
+  $(id).className = state || '';
+}
+
+function when(iso) {
+  const t = new Date(typeof iso === 'string' ? iso : NaN);
+  if (isNaN(t)) return '–';
+  return t.toDateString() === new Date().toDateString() ? t.toLocaleTimeString() : t.toLocaleString();
+}
+
+function duration(seconds) {
+  const s = Math.round(seconds);
+  if (s < 60) return s + ' s';
+  if (s < 3600) return Math.floor(s / 60) + ' min ' + s % 60 + ' s';
+  return Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' min';
+}
+
+function inView(systems) {
+  let total = 0, heard = 0;
+  for (const satellites of Object.values(systems || {})) {
+    for (const satellite of Array.isArray(satellites) ? satellites : []) {
+      total += 1;
+      if (Array.isArray(satellite) && finite(satellite[3]) && satellite[3] > 0) heard += 1;
+    }
+  }
+  return {total, heard};
+}
+
+function load() {
+  try {
+    const fix = JSON.parse(localStorage.getItem(SAVED));
+    return fix && finite(fix.latitude) && finite(fix.longitude) ? fix : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function save(fix) {
+  try {
+    localStorage.setItem(SAVED, JSON.stringify(fix));
+  } catch (e) {
+    // not kept, as in a private window
+  }
+}
+
+if (typeof L === 'undefined' || typeof mqtt === 'undefined') {
+  show('broker', "Leaflet or MQTT.js didn't load from unpkg.com: no internet, blocked, or the file changed " +
+       '(the integrity check refuses it).', 'bad');
+  throw new Error('Leaflet or MQTT.js missing');
+}
+
+const map = L.map('map');
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+}).addTo(map);
+const trail = L.polyline([], {color: BLUE, weight: 3, opacity: 0.6, interactive: false}).addTo(map);
+let marker = null, circle = null;        // the pin and its error circle, from the first fix on
+let lastFix = load();
+let lastMessage = null;                  // Date.now() at the last telemetry/gps
+let liveFixes = 0;
+
+function place(fix, old) {
+  const at = [fix.latitude, fix.longitude];
+  if (!marker) {
+    marker = L.marker(at).addTo(map);
+    circle = L.circle(at, {radius: 0, color: BLUE, weight: 1, fillOpacity: 0.15, interactive: false}).addTo(map);
+  }
+  marker.setLatLng(at);
+  marker.setOpacity(old ? 0.5 : 1);
+  circle.setLatLng(at);
+  circle.setRadius(finite(fix.error_h_m) && fix.error_h_m > 0 ? fix.error_h_m : 0);
+}
+
+function addToTrail(fix) {
+  const points = trail.getLatLngs();
+  const last = points[points.length - 1];
+  if (last && last.lat === fix.latitude && last.lng === fix.longitude) return;
+  trail.addLatLng([fix.latitude, fix.longitude]);
+  const now = trail.getLatLngs();
+  if (now.length > TRAIL_MAX) trail.setLatLngs(now.slice(-TRAIL_MAX));
+}
+
+function onGps(gps) {
+  lastMessage = Date.now();
+  const hasFix = gps.fix === true && finite(gps.latitude) && finite(gps.longitude);
+  if (hasFix) {
+    lastFix = {latitude: gps.latitude, longitude: gps.longitude, error_h_m: gps.error_h_m, time: gps.time};
+    place(lastFix, false);
+    addToTrail(lastFix);
+    save(lastFix);
+    liveFixes += 1;
+    if ($('follow').checked) {
+      map.setView([gps.latitude, gps.longitude], liveFixes === 1 ? Math.max(map.getZoom(), 16) : map.getZoom());
+    }
+    show('fix', 'Fix: yes' + ({2: ' (2D)', 3: ' (3D)'}[gps.fix_type] || ''), 'ok');
+  } else {
+    if (marker) marker.setOpacity(0.5);
+    show('fix', 'Fix: no' + (lastFix ? '. The pin is the last fix, from ' + when(lastFix.time) : ''), 'bad');
+  }
+  const seen = inView(gps.in_view);
+  $('position').textContent = hasFix ? gps.latitude.toFixed(6) + ', ' + gps.longitude.toFixed(6) : '–';
+  $('error').textContent = hasFix ? num(gps.error_h_m, 0, ' m') : '–';
+  $('satellites').textContent = (finite(gps.satellites_used) ? gps.satellites_used : '–') + ' used · ' +
+    seen.total + ' in view, ' + seen.heard + ' with signal';
+  $('hdop').textContent = num(gps.hdop, 1, '');
+  $('altitude').textContent = num(gps.altitude_m, 0, ' m');
+  $('speed').textContent = num(gps.speed_kmh, 1, ' km/h');
+  $('fixtime').textContent = gps.time ? when(gps.time) + (finite(gps.age_s) ? ', ' + duration(gps.age_s) + ' old when sent' : '') : '–';
+  $('on').textContent = finite(gps.on_s) ? duration(gps.on_s) : '–';
+  $('raw').textContent = JSON.stringify(gps, null, 1);
+  tick();
+}
+
+function tick() {
+  if (lastMessage === null) return;
+  const s = Math.round((Date.now() - lastMessage) / 1000);
+  show('received', 'Last message: ' + duration(s) + ' ago', s > QUIET_S ? 'bad' : '');
+}
+
+if (lastFix) {
+  place(lastFix, true);
+  map.setView([lastFix.latitude, lastFix.longitude], 16);
+  show('fix', 'Fix: none yet. The pin is the last fix seen here, from ' + when(lastFix.time), '');
+} else {
+  map.setView([20, 0], 2);
+}
+map.on('dragstart', () => { $('follow').checked = false; });
+$('follow').addEventListener('change', () => {
+  if ($('follow').checked && lastFix) map.setView([lastFix.latitude, lastFix.longitude], map.getZoom());
+});
+$('centre').addEventListener('click', () => {
+  if (!lastFix) return;
+  $('follow').checked = true;
+  map.setView([lastFix.latitude, lastFix.longitude], Math.max(map.getZoom(), 16));
+});
+$('clear').addEventListener('click', () => trail.setLatLngs([]));
+setInterval(tick, 1000);
+
+// Only listens: it publishes nothing. Its own client id, so it never takes the tracker's connection
+const client = mqtt.connect(BROKER, {
+  clientId: PREFIX + '-map-' + Math.random().toString(16).slice(2, 8),
+  protocolVersion: 5,
+  clean: true,
+  keepalive: 60,
+  connectTimeout: 10 * 1000,
+  reconnectPeriod: 5 * 1000,
+  reconnectOnConnackError: true,         // also after the broker refuses it, as while it restarts
+});
+let connected = false, lastError = '';
+client.on('connect', () => {
+  connected = true;
+  lastError = '';
+  show('broker', 'Broker: connected', 'ok');
+  client.subscribe([PREFIX + '/telemetry/gps', PREFIX + '/status'], {qos: 0}, (error) => {
+    if (error) show('broker', 'Broker: ' + error.message, 'bad');  // "Subscribe error: Not authorized" and the like
+  });
+});
+client.on('reconnect', () => show('broker', 'Broker: connecting…', ''));
+client.on('error', (error) => { lastError = (error && error.message) || String(error); });
+client.on('close', () => {
+  const what = connected ? 'Broker: connection lost' : "Broker: can't connect";
+  show('broker', what + (lastError ? ' (' + lastError + ')' : '') + ', trying again.' + (connected ? '' : HINT), 'bad');
+});
+client.on('message', (topic, payload) => {
+  const text = new TextDecoder().decode(payload);
+  if (topic === PREFIX + '/status') {
+    show('tracker', 'Tracker: ' + text, text === 'online' ? 'ok' : 'bad');
+  } else if (topic === PREFIX + '/telemetry/gps') {
+    let gps;
+    try {
+      gps = JSON.parse(text);
+    } catch (e) {
+      return;
+    }
+    if (gps && typeof gps === 'object') onGps(gps);
+  }
+});
+</script>
+</body>
+</html>

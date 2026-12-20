@@ -103,33 +103,3 @@ def get_modem_stats_sync(modem):
         'power_state': ModemManager.ModemPowerState.get_string(modem.get_power_state()),
         'current_modes': f"Initial Current Modes: {modem.get_current_modes()}",
     }
-
-
-def start_gps_all(modem_location):
-    # trying to start gps
-    supported_sources = modem_location.get_capabilities()
-    # print(supported_sources)
-
-    desired_sources = 0
-    if supported_sources & ModemManager.ModemLocationSource(1):
-        desired_sources |= ModemManager.ModemLocationSource(1) 
-    if supported_sources & ModemManager.ModemLocationSource.GPS_NMEA:
-        desired_sources |= ModemManager.ModemLocationSource.GPS_NMEA
-    if supported_sources & ModemManager.ModemLocationSource.AGPS_MSB:
-        desired_sources |= ModemManager.ModemLocationSource.AGPS_MSB
-
-    # Check if we have any desired sources
-    if not desired_sources:
-        log.warning("None of the desired location sources are supported by the modem")
-        return
-
-    return modem_location.setup_sync(ModemManager.ModemLocationSource(desired_sources), False, None)
-
-def stop_gps_all(modem_location):
-    supported_sources = modem_location.get_capabilities()
-    desired_sources = 0
-    
-    if supported_sources & ModemManager.ModemLocationSource(0):
-            desired_sources |= ModemManager.ModemLocationSource(0)
-    
-    return modem_location.setup_sync(ModemManager.ModemLocationSource(desired_sources), False, None)

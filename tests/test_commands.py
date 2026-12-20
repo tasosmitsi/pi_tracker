@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from pi_tracker import commands, history, settings
+from pi_tracker.tracking import gps
 from tests.test_history import FakeClient
 
 
@@ -39,6 +40,34 @@ class ReadmeTest(unittest.TestCase):
             if line.startswith('| `'):
                 listed.update(name.split()[0] for name in re.findall(r'`([^`]+)`', line.split('|')[1]))
         self.assertEqual(listed, set(commands.COMMANDS))
+
+
+class GpsCommandsTest(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(setattr, gps, 'current', gps.current)
+        self.switched = []
+
+    def gps(self, has_modem=True):
+        return mock.Mock(switch=lambda on: self.switched.append(on) or has_modem)
+
+    def test_gps_on_and_gps_off_switch_it(self):
+        gps.current = self.gps()
+        commands.COMMANDS['gps_on'].run(None)
+        commands.COMMANDS['gps_off'].run(None)
+        self.assertEqual(self.switched, [True, False])
+
+    def test_without_a_modem_they_say_so(self):
+        gps.current = self.gps(has_modem=False)
+        with self.assertRaisesRegex(commands.CommandError, r"^there's no modem right now\.$"):
+            commands.COMMANDS['gps_on'].run(None)
+
+    def test_without_the_gps_they_say_so(self):
+        gps.current = None
+        with self.assertRaisesRegex(commands.CommandError, r"^the GPS isn't running\.$"):
+            commands.COMMANDS['gps_off'].run(None)
+
+    def test_a_retained_copy_is_refused(self):
+        self.assertFalse(commands.COMMANDS['gps_on'].retained or commands.COMMANDS['gps_off'].retained)
 
 
 class HistoryCommandsTest(unittest.TestCase):
